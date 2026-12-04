@@ -1,0 +1,44 @@
+plugins { id 'com.android.application' }
+
+def releaseStore = System.getenv('ANDROID_KEYSTORE_PATH')
+def repository = providers.gradleProperty('updateRepository').orElse('').get()
+if (repository && !(repository ==~ /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/)) {
+    throw new GradleException('Geçersiz GitHub depo adı')
+}
+
+android {
+    namespace 'tr.interfon.personeltakip'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'tr.interfon.personeltakip'
+        minSdk 26
+        targetSdk 35
+        versionCode providers.gradleProperty('appCode').orElse('1001').get().toInteger()
+        versionName providers.gradleProperty('appVersion').orElse('0.1.0').get()
+        buildConfigField 'String', 'UPDATE_REPOSITORY', '"' + repository + '"'
+    }
+
+    signingConfigs {
+        if (releaseStore) {
+            production {
+                storeFile file(releaseStore)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (releaseStore) signingConfig signingConfigs.production
+        }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies {
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'androidx.core:core:1.13.1'
+}
