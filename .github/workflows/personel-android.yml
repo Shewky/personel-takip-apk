@@ -2,6 +2,11 @@ name: Personel Android
 on:
   workflow_dispatch:
   push:
+    branches:
+      - '**'
+    paths:
+      - 'Android/**'
+      - '.github/workflows/personel-android.yml'
     tags:
       - 'android-v*'
 permissions:
