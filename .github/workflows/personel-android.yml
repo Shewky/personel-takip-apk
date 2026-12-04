@@ -1,6 +1,11 @@
 name: Personel Android
 on:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'İmzalı sürüm numarası (örn. 0.1.1). Test APK için boş bırakın.'
+        required: false
+        type: string
   push:
     branches:
       - '**'
@@ -18,6 +23,35 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Derleme türünü ve sürümü belirle
+        id: version
+        env:
+          REQUESTED_RELEASE: ${{ inputs.release_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$REQUESTED_RELEASE" ]]; then
+            tag="android-v$REQUESTED_RELEASE"
+          else
+            printf 'publish=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$tag" =~ ^android-v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+            echo '::error::Sürüm numarasını 0.1.1 biçiminde girin.'
+            exit 1
+          fi
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          code=$((major * 1000000 + minor * 1000 + patch + 1))
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            existing_tag=$(git ls-remote --refs origin "refs/tags/$tag")
+            if [[ -n "$existing_tag" ]]; then
+              echo '::error::Bu sürüm etiketi zaten var. Daha yüksek bir sürüm numarası girin.'
+              exit 1
+            fi
+          fi
+          printf 'publish=true\ntag=%s\ncode=%s\nname=%s\n' "$tag" "$code" "$major.$minor.$patch" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -49,17 +83,19 @@ jobs:
           test -x "$sdk_root/build-tools/35.0.0/apksigner"
           printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
       - name: Test APK derle
-        if: github.ref_type != 'tag'
+        if: steps.version.outputs.publish != 'true'
         run: gradle -p Android :app:assembleDebug "-PupdateRepository=$GITHUB_REPOSITORY"
       - uses: actions/upload-artifact@v4
-        if: github.ref_type != 'tag'
+        if: steps.version.outputs.publish != 'true'
         with:
           name: PersonelTakip-test
           path: Android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - name: İmzalı APK ve güncelleme dosyası oluştur
-        if: github.ref_type == 'tag'
+        if: steps.version.outputs.publish == 'true'
         env:
+          version: ${{ steps.version.outputs.name }}
+          code: ${{ steps.version.outputs.code }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -67,10 +103,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^android-v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]
-          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
-          version="$major.$minor.$patch"
-          code=$((major * 1000000 + minor * 1000 + patch + 1))
           : "${ANDROID_KEYSTORE_BASE64:?}" "${ANDROID_KEYSTORE_PASSWORD:?}" "${ANDROID_KEY_ALIAS:?}" "${ANDROID_KEY_PASSWORD:?}"
           umask 077
           export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/personel-release.jks"
@@ -83,10 +115,17 @@ jobs:
           digest=$(sha256sum release-files/PersonelTakip.apk | cut -d' ' -f1)
           printf '{"versionCode":%s,"versionName":"%s","sha256":"%s"}\n' "$code" "$version" "$digest" > release-files/personel-android.json
       - name: GitHub Release yayımla
-        if: github.ref_type == 'tag'
+        if: steps.version.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_NAME: ${{ steps.version.outputs.name }}
         shell: bash
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" release-files/PersonelTakip.apk release-files/personel-android.json --verify-tag --latest=false --title "Personel Takip ${GITHUB_REF_NAME#android-v}"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            flags=(--verify-tag)
+          else
+            flags=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$RELEASE_TAG" release-files/PersonelTakip.apk release-files/personel-android.json "${flags[@]}" --latest=false --title "Personel Takip $RELEASE_NAME"
