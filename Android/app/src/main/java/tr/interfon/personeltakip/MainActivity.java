@@ -552,6 +552,7 @@ public final class MainActivity extends Activity {
 
     private void configuration() {
         screen("settings", "Ayarlar", this::startScreen, false);
+        note("Kurulu uygulama sürümü " + BuildConfig.VERSION_NAME);
         EditText endpoint = field("Yerel API adresi", settings.endpoint(), TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         EditText repo = field("Güncelleme için GitHub deposu", settings.repository(), TEXT);
         CheckBox tabletMode = new CheckBox(this);
@@ -609,7 +610,7 @@ public final class MainActivity extends Activity {
                                 task("APK indiriliyor…", () -> updates.download(release),
                                     file -> updates.offerInstall(file), false))
                             .show();
-                    } else if (manual) message("Uygulama güncel.", false);
+                    } else if (manual) message("Kurulu sürüm " + BuildConfig.VERSION_NAME + ". Daha yeni yayımlanmış sürüm yok.", false);
                 });
             } catch (Exception error) {
                 handler.post(() -> { updateChecking = false; if (manual && visible) message(errorText(error), true); });

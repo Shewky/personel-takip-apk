@@ -45,35 +45,64 @@ final class Updates {
 
     Release find() throws Exception {
         String repo = settings.repository();
-        if (repo.isEmpty() || !repo.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")) return null;
-        JSONArray releases = new JSONArray(get("https://api.github.com/repos/" + repo + "/releases?per_page=15", 3 * 1024 * 1024));
-        String path = "https://github.com/" + repo + "/releases/download/";
+        if (repo.isEmpty() || !repo.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))
+            throw new IOException("Ayarlar bölümünde GitHub deposunu kullanıcı/depo biçiminde kaydedin.");
+
+        JSONArray releases = new JSONArray(get("https://api.github.com/repos/" + repo + "/releases?per_page=30", 3 * 1024 * 1024));
+        JSONObject newest = newestAndroidRelease(releases);
+        if (newest == null)
+            throw new IOException("GitHub Releases bölümünde yayımlanmış Android sürümü bulunamadı. Otomatik güncelleme için imzalı bir sürüm yayımlayın.");
+
+        String tag = newest.getString("tag_name");
+        int publishedCode = codeFromTag(tag);
+        String base = "https://github.com/" + repo + "/releases/download/" + tag + "/";
+        String manifest = "", apk = "";
+        JSONArray assets = newest.optJSONArray("assets");
+        if (assets != null) {
+            for (int i = 0; i < assets.length(); i++) {
+                JSONObject asset = assets.getJSONObject(i);
+                String name = asset.optString("name");
+                String url = asset.optString("browser_download_url");
+                if (!url.equalsIgnoreCase(base + name)) continue;
+                if (name.equals("personel-android.json")) manifest = url;
+                if (name.equals("PersonelTakip.apk")) apk = url;
+            }
+        }
+        if (manifest.isEmpty() || apk.isEmpty())
+            throw new IOException("GitHub sürümünde APK veya güncelleme bilgisi eksik (" + tag + ").");
+
+        JSONObject version = new JSONObject(get(manifest, 16384));
+        int code = version.getInt("versionCode");
+        String sha = version.getString("sha256").toLowerCase(Locale.ROOT);
+        String name = version.getString("versionName");
+        if (code != publishedCode || !sha.matches("[a-f0-9]{64}") || !name.equals(tag.substring(9)))
+            throw new IOException("GitHub sürümü ile güncelleme dosyası eşleşmiyor (" + tag + ").");
+        if (code <= installedCode()) return null;
+        return new Release(code, name, apk, sha);
+    }
+
+    static JSONObject newestAndroidRelease(JSONArray releases) throws org.json.JSONException {
+        JSONObject newest = null;
+        int highest = 0;
         for (int i = 0; i < releases.length(); i++) {
             JSONObject release = releases.getJSONObject(i);
-            if (release.optBoolean("draft") || release.optBoolean("prerelease") ||
-                !release.optString("tag_name").matches("android-v[0-9]+\\.[0-9]+\\.[0-9]+")) continue;
-            JSONArray assets = release.optJSONArray("assets");
-            if (assets == null) continue;
-            String manifest = "", apk = "";
-            for (int j = 0; j < assets.length(); j++) {
-                JSONObject asset = assets.getJSONObject(j);
-                String url = asset.optString("browser_download_url");
-                if (!url.regionMatches(true, 0, path, 0, path.length())) continue;
-                if (asset.optString("name").equals("personel-android.json")) manifest = url;
-                if (asset.optString("name").equals("PersonelTakip.apk")) apk = url;
+            if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue;
+            int code = codeFromTag(release.optString("tag_name"));
+            if (code > highest) {
+                newest = release;
+                highest = code;
             }
-            if (manifest.isEmpty() || apk.isEmpty()) continue;
-            JSONObject version = new JSONObject(get(manifest, 16384));
-            int code = version.getInt("versionCode");
-            String sha = version.getString("sha256").toLowerCase(Locale.ROOT);
-            String name = version.getString("versionName");
-            if (!sha.matches("[a-f0-9]{64}") || !name.matches("[0-9]+\\.[0-9]+\\.[0-9]+"))
-                throw new IOException("Güncelleme bilgisi geçersiz.");
-            if (code <= installedCode()) return null;
-            return new Release(code, name, apk, sha);
         }
-        return null;
+        return newest;
     }
+
+    private static int codeFromTag(String tag) {
+        if (!tag.matches("android-v(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})"))
+            return 0;
+        String[] parts = tag.substring(9).split("\\.");
+        return Integer.parseInt(parts[0]) * 1000000 + Integer.parseInt(parts[1]) * 1000 + Integer.parseInt(parts[2]) + 1;
+    }
+
 
     File download(Release release) throws Exception {
         File folder = new File(activity.getCacheDir(), "updates");

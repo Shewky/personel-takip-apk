@@ -29,4 +29,19 @@ GitHub’da **Settings → Secrets and variables → Actions** altında aşağı
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
 
-Aynı anahtarı saklayın ve tüm sürümlerde koruyun. Örneğin `android-v0.1.0` etiketi imzalı APK ve güncelleme bilgisini yayımlar. Bir sonraki sürüm için `android-v0.1.1` kullanılabilir. Uygulama açılışta yeni sürüm kontrolü yapar. İndirmeden sonra paket adı, sürüm, imza ve APK özeti kontrol edilir. Android kurulumu kullanıcı onayıyla tamamlar. HTTPS sertifikası ve API ayarları paket güncellemelerinde uygulama verisinde kalır.
+
+İlk kez imza anahtarı oluşturacaksanız JDK içindeki keytool ile oluşturabilirsiniz. İşlem parola isteyecek.
+
+    keytool -genkeypair -v -keystore personel-release.p12 -storetype PKCS12 -alias personel -keyalg RSA -keysize 2048 -validity 10000
+
+Windows PowerShell üzerinden dosyanın Base64 karşılığını panoya kopyalamak için aşağıdaki komutu çalıştırın. Panodaki değeri yalnızca ANDROID_KEYSTORE_BASE64 deposu sırrına yapıştırın.
+
+    [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path .\personel-release.p12).Path)) | Set-Clipboard
+
+Alias alanına personel yazın. PKCS12 için aynı parola kullanıldıysa ANDROID_KEYSTORE_PASSWORD ve ANDROID_KEY_PASSWORD alanlarına aynı parolayı girin.
+
+İlk imzalı sürüm için **Actions → Personel Android → Run workflow** bölümündeki **release_version** alanına örneğin **0.1.0** girin. Sonraki imzalı sürümlere **0.1.1**, **0.1.2** gibi artan numaralar verin. İş akışı seçili commit için Android etiketini oluşturur ve APK ile sürüm bilgisini **Releases** bölümünde yayımlar. Önceden oluşturduğunuz `android-v0.1.0` gibi bir etiketi göndererek de imzalı derleme başlatabilirsiniz. `release_version` alanı boş bırakılırsa **Artifacts** bölümüne test APK çıkar. Uygulama otomatik güncellemeleri **Releases** üzerinden kontrol eder.
+
+Telefonunuza ilk kurulumda ve sonraki güncellemelerde aynı kalıcı anahtarla imzalanmış APK’yı yükleyin. GitHub çalıştırıcısının test anahtarı farklıysa Android onu imzalı sürümle yerinde güncelleyemez. İmzayı değiştirmek için eski test APK kaldırılırsa API adresi ve tablet anahtarı gibi uygulama ayarları yeniden girilir. SQL Server üzerindeki kayıtlar korunur.
+
+Uygulama açılışta yeni sürüm kontrolü yapar. İndirmeden sonra paket adı, sürüm, imza ve APK özeti kontrol edilir. Android kurulumu kullanıcı onayıyla tamamlar. HTTPS sertifikası ve API ayarları paket güncellemelerinde uygulama verisinde kalır.
