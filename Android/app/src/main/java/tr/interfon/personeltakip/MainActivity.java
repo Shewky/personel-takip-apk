@@ -50,6 +50,7 @@ import javax.net.ssl.SSLException;
 public final class MainActivity extends Activity {
     private static final int PICK_CERTIFICATE = 120;
     private static final int SCAN_QR = 121;
+    private static final int SCAN_ENROLLMENT = 123;
     private static final int BG = Color.rgb(242,246,244);
     private static final int INK = Color.rgb(22,47,41);
     private static final int GREEN = Color.rgb(20,104,93);
@@ -313,6 +314,7 @@ public final class MainActivity extends Activity {
             }, false);
         });
         button("Tablet Okutucu", false, this::tablet);
+        button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
     }
 
     private void logout() {
@@ -364,6 +366,7 @@ public final class MainActivity extends Activity {
         screen("tablet", "Tablet Okutucu", () -> { if (token.isEmpty()) login(); else home(); }, true);
         heading("Personel QR kodu");
         note("Personel telefonundaki giriş, çıkış veya mola kodunu ön kameraya gösterin.");
+        button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
         button("GİRİŞ-ÇIKIŞ OKUT", true, () -> {
             try {
                 if (settings.tabletKey().isEmpty()) { message("Ayarlardan tablet anahtarını girin.", true); return; }
@@ -378,6 +381,45 @@ public final class MainActivity extends Activity {
                 startActivityForResult(options.createScanIntent(this), SCAN_QR);
             } catch (Exception error) { message(errorText(error), true); }
         });
+    }
+
+    private void openEnrollment() {
+        if (busy) { message("Önceki işlem tamamlanıyor.", false); return; }
+        try {
+            int camera = -1;
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            for (int i = 0; i < Camera.getNumberOfCameras(); i++) {
+                Camera.getCameraInfo(i, info);
+                if (camera < 0) camera = i;
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) { camera = i; break; }
+            }
+            if (camera < 0) { message("Kurulum QR kodunu okumak için kamera bulunamadı.", true); return; }
+            ScanOptions options = new ScanOptions();
+            options.setDesiredBarcodeFormats(ScanOptions.QR_CODE);
+            options.setPrompt("HTA içindeki Cihaz Bağla QR kodunu okutun");
+            options.setCameraId(camera);
+            options.setBeepEnabled(false);
+            options.setCaptureActivity(TabletCaptureActivity.class);
+            startActivityForResult(options.createScanIntent(this), SCAN_ENROLLMENT);
+        } catch (Exception error) { message(errorText(error), true); }
+    }
+
+    private void enrollFromQr(String raw) {
+        final Enrollment enrollment;
+        try { enrollment = Enrollment.parse(raw); }
+        catch (IllegalArgumentException error) { message(error.getMessage(), true); return; }
+        boolean returnToTablet = screen.equals("tablet") || settings.tabletMode();
+        task("API sertifikası doğrulanıyor…", () -> {
+            try { return settings.enroll(enrollment.endpoint, enrollment.fetchCertificate()); }
+            catch (SSLException error) {
+                throw new java.io.IOException("HTTPS doğrulanamadı. HTA içindeki güncel kurulum QR kodunu okutun.", error);
+            }
+        }, removedKey -> {
+            token = ""; mustChange = false; admin = false;
+            if (returnToTablet) tablet(); else login();
+            message(removedKey ? "API doğrulandı. Tablet eşleştirme anahtarını Ayarlar bölümüne girin." :
+                "API doğrulandı ve bağlantı kaydedildi.", false);
+        }, false);
     }
 
     private static int frontCameraId() {
@@ -412,6 +454,9 @@ public final class MainActivity extends Activity {
                 configuration();
                 message("API sertifikası kaydedildi.", false);
             }, false);
+        } else if (request == SCAN_ENROLLMENT && result == RESULT_OK && data != null) {
+            ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
+            if (scan != null && scan.getContents() != null) enrollFromQr(scan.getContents());
         } else if (request == SCAN_QR && result == RESULT_OK) {
             ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
             if (scan != null && scan.getContents() != null) {
@@ -531,6 +576,7 @@ public final class MainActivity extends Activity {
                 message("Ayarlar kaydedildi.", false);
             } catch (Exception error) { message(errorText(error), true); }
         });
+        button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
         button("API Sertifikası Seç (.cer)", false, () -> {
             Intent choose = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             choose.addCategory(Intent.CATEGORY_OPENABLE);

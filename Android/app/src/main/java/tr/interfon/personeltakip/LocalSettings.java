@@ -55,6 +55,17 @@ final class LocalSettings {
         prefs.edit().putString("certificate", Base64.encodeToString(cert.getEncoded(), Base64.NO_WRAP)).apply();
     }
 
+    boolean enroll(String endpoint, X509Certificate certificate) throws Exception {
+        certificate.checkValidity();
+        String nextCert = Base64.encodeToString(certificate.getEncoded(), Base64.NO_WRAP);
+        String previousCert = prefs.getString("certificate", "");
+        boolean removeDevice = prefs.contains("device") && !nextCert.equals(previousCert);
+        SharedPreferences.Editor editor = prefs.edit().putString("api", endpoint).putString("certificate", nextCert);
+        if (removeDevice) editor.remove("device");
+        if (!editor.commit()) throw new IllegalStateException("API bağlantı ayarları kaydedilemedi.");
+        return removeDevice;
+    }
+
     String fingerprint() throws Exception {
         X509Certificate cert = certificate();
         if (cert == null) return "Sertifika seçilmedi";

@@ -4,7 +4,7 @@ Telefon ve tablet aynı APK’yı kullanır. Android 8.0 ve üzeri hedeflenmişt
 
 ## GitHub’da test APK’sı
 
-ZIP’in içindeki `Android` klasörünü ve `.github/workflows/personel-android.yml` dosyasını mevcut deponun köküne ekleyin. Önceki Personel API kaynakları ve iş akışı aynı depoda bulunabilir. **Actions → Personel Android → Run workflow** çalıştırıldığında test APK’sı **PersonelTakip-test** çıktısına eklenir.
+ZIP’in içindeki `Android` klasörünü ve `.github/workflows/personel-android.yml` dosyasını mevcut deponun köküne ekleyin. Önceki Personel API kaynakları ve iş akışı aynı depoda bulunabilir. **Actions → Personel Android → Run workflow** çalıştırıldığında test APK’sı **PersonelTakip-test** çıktısına eklenir. Android dosyalarını veya Android iş akışı dosyasını GitHub üzerinden commit edince test derlemesi otomatik başlar. Elle başlatmak için iş akışı dosyasını deponun varsayılan dalında tutun.
 
 Yerelde JDK 17, Android SDK 35 ve Gradle 8.11.1 ile çalıştırılabilir.
 
@@ -12,7 +12,7 @@ Yerelde JDK 17, Android SDK 35 ve Gradle 8.11.1 ile çalıştırılabilir.
 
 ## Telefon ve tablet kurulumu
 
-1. HTA’nın API kurulumunda oluşan `C:\Program Files\PersonelTakip\PersonelApi.cer` dosyasını her cihaza kopyalayın. Uygulamanın sağ üstündeki **Ayarlar → API Sertifikası Seç** düğmesiyle bu dosyayı seçin. API adresi farklıysa sertifikada bulunan IP veya sunucu adıyla değiştirip ayarları kaydedin.
+1. Windows HTA içinde **Ayarlar → Cihaz Bağla** düğmesine basın ve doğru ağ adresini seçin. Telefon veya tablet aynı yerel ağdayken Android uygulamasında **Kurulum QR Kodunu Okut** düğmesine basın. Uygulama API adresini kaydeder ve Windows PC üzerinden aldığı HTTPS sertifikasını QR kodundaki SHA-256 parmak izi ile doğrular. Aynı sertifikayla adres değişirse önceden kayıtlı tablet anahtarı korunur. Sertifika değişirse cihazın tablet anahtarını tekrar girin. İsterseniz Android ayarlarında .cer dosyasını elle seçmeye devam edebilirsiniz.
 2. Yönetici, kurulum ilk kez yapıldıysa `admin / admin` ile giriş yapar ve geçici parolayı değiştirir. **Personel Oluştur** ekranından personel hesabı açar. Personel de ilk girişte parolasını değiştirir.
 3. Yönetici **Tablet Eşleştir** ekranından cihaz anahtarı alır. Tablet ayarına anahtarı girip **Açılışta tablet okutucuya geç** seçeneğini açın.
 4. Personel telefonundan giriş, çıkış veya mola işlemini seçer. Ekrandaki kod süre doldukça yenilenir. Tablet ön kamerayla, HTA ise USB okuyucuyla aynı kod biçimini okuyabilir. QR kodu bir kez kullanılabilir.
