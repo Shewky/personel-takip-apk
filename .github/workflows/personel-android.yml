@@ -1,131 +1,158 @@
-name: Personel Android
+name: Build & Release Personel Takip APK
 on:
   workflow_dispatch:
-    inputs:
-      release_version:
-        description: 'İmzalı sürüm numarası (örn. 0.1.1). Test APK için boş bırakın.'
-        required: false
-        type: string
   push:
-    branches:
-      - '**'
+    branches: [main, master]
     paths:
-      - 'Android/**'
+      - 'Android/**/build.gradle'
+      - 'Android/**/build.gradle.kts'
       - '.github/workflows/personel-android.yml'
-    tags:
-      - 'android-v*'
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: personel-android-release
+  cancel-in-progress: false
+
 jobs:
-  build:
+  release:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      ANDROID_KEY_ALIAS: personel_test
+      ANDROID_KEYSTORE_PASSWORD: personel-ci-test-2026
+      ANDROID_KEY_PASSWORD: personel-ci-test-2026
     steps:
       - uses: actions/checkout@v4
-      - name: Derleme türünü ve sürümü belirle
+      - name: Gradle sürümünü oku
         id: version
-        env:
-          REQUESTED_RELEASE: ${{ inputs.release_version }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            tag="$GITHUB_REF_NAME"
-          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$REQUESTED_RELEASE" ]]; then
-            tag="android-v$REQUESTED_RELEASE"
-          else
+          if [[ "$GITHUB_REF_TYPE" != branch || "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]]; then
+            echo '::error::Release derlemesini varsayılan daldan çalıştırın.'
+            exit 1
+          fi
+          version=$(sed -nE "s/.*versionName.*orElse\('([^']+)'\).*/\1/p" Android/app/build.gradle)
+          code=$(sed -nE "s/.*versionCode.*orElse\('([0-9]+)'\).*/\1/p" Android/app/build.gradle)
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+            echo '::error::Gradle sürümünü 0.1.1 biçiminde girin.'
+            exit 1
+          fi
+          expected=$((BASH_REMATCH[1]*1000000+BASH_REMATCH[2]*1000+BASH_REMATCH[3]+1))
+          if [[ "$code" != "$expected" ]]; then
+            echo "::error::$version için versionCode $expected olmalıdır."
+            exit 1
+          fi
+          tag="android-v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::$tag zaten yayımlanmış. Yeni APK için Gradle sürümünü artırın."
             printf 'publish=false\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ ! "$tag" =~ ^android-v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
-            echo '::error::Sürüm numarasını 0.1.1 biçiminde girin.'
+          if [[ -n "$(git ls-remote --refs origin "refs/tags/$tag")" ]]; then
+            echo '::error::Bu sürüm etiketi zaten var. Yeni bir sürüm numarası seçin.'
             exit 1
           fi
-          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
-          code=$((major * 1000000 + minor * 1000 + patch + 1))
-          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
-            existing_tag=$(git ls-remote --refs origin "refs/tags/$tag")
-            if [[ -n "$existing_tag" ]]; then
-              echo '::error::Bu sürüm etiketi zaten var. Daha yüksek bir sürüm numarası girin.'
-              exit 1
-            fi
-          fi
-          printf 'publish=true\ntag=%s\ncode=%s\nname=%s\n' "$tag" "$code" "$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          printf 'publish=true\ntag=%s\nname=%s\ncode=%s\n' "$tag" "$version" "$code" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-java@v4
+        if: steps.version.outputs.publish == 'true'
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-      - name: Android SDK 35
+
+      - name: Kalıcı test imzasını hazırla
+        id: signing
+        if: steps.version.outputs.publish == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [[ -z "$sdk_root" ]]; then
-            echo "::error::GitHub çalıştırıcısında Android SDK yolu bulunamadı."
-            exit 1
-          fi
-          if [[ ! -f "$sdk_root/platforms/android-35/android.jar" || ! -x "$sdk_root/build-tools/35.0.0/apksigner" ]]; then
-            manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
-            if [[ ! -x "$manager" ]]; then
-              manager="$(command -v sdkmanager || true)"
-            fi
-            if [[ -z "$manager" ]]; then
-              echo "::error::Android SDK 35 veya sdkmanager bulunamadı."
+          key_path='Android/personel-ci-test-signing.p12'
+          key_file="$RUNNER_TEMP/personel-ci-test-signing.p12"
+          git fetch --no-tags origin "refs/heads/$DEFAULT_BRANCH"
+          tip=$(git rev-parse FETCH_HEAD)
+          if git cat-file -e "$tip:$key_path"; then
+            git show "$tip:$key_path" > "$key_file"
+          else
+            releases=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft \
+              --jq '.[] | select(.isDraft == false and (.tagName | startswith("android-v"))) | .tagName')
+            if [[ -n "$releases" ]]; then
+              echo '::error::Android sürümü önceden yayımlanmış. Mevcut imza dosyasını geri yükleyin.'
               exit 1
             fi
-            "$manager" "--sdk_root=$sdk_root" 'platforms;android-35' 'build-tools;35.0.0'
+            if [[ "$tip" != "$(git rev-parse HEAD)" ]]; then
+              echo '::error::Depoya yeni commit geldi. Son commit üzerinden tekrar çalıştırın.'
+              exit 1
+            fi
+            keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$key_file" \
+              -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD -keypass:env ANDROID_KEY_PASSWORD \
+              -dname 'CN=Personel Takip Test, O=Interfon, C=TR'
+            cp "$key_file" "$key_path"
+            git add -f -- "$key_path"
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m 'chore: persist Personel Takip CI test signing key [skip ci]'
+            git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
           fi
-          test -f "$sdk_root/platforms/android-35/android.jar"
-          test -x "$sdk_root/build-tools/35.0.0/apksigner"
-          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
-      - name: Test APK derle
-        if: steps.version.outputs.publish != 'true'
-        run: gradle -p Android :app:assembleDebug "-PupdateRepository=$GITHUB_REPOSITORY"
-      - uses: actions/upload-artifact@v4
-        if: steps.version.outputs.publish != 'true'
-        with:
-          name: PersonelTakip-test
-          path: Android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-      - name: İmzalı APK ve güncelleme dosyası oluştur
+          keytool -list -keystore "$key_file" -alias "$ANDROID_KEY_ALIAS" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD >/dev/null
+          printf 'ANDROID_KEYSTORE_PATH=%s\n' "$key_file" >> "$GITHUB_ENV"
+          printf 'commit=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: gradle/actions/setup-gradle@v4
         if: steps.version.outputs.publish == 'true'
-        env:
-          version: ${{ steps.version.outputs.name }}
-          code: ${{ steps.version.outputs.code }}
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Android SDK 35
+        if: steps.version.outputs.publish == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          : "${ANDROID_KEYSTORE_BASE64:?}" "${ANDROID_KEYSTORE_PASSWORD:?}" "${ANDROID_KEY_ALIAS:?}" "${ANDROID_KEY_PASSWORD:?}"
-          umask 077
-          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/personel-release.jks"
-          trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
-          gradle -p Android :app:assembleRelease "-PappVersion=$version" "-PappCode=$code" "-PupdateRepository=$GITHUB_REPOSITORY"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk"
+          if [[ ! -f "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/apksigner" ]]; then
+            manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$manager" ]]; then manager=$(command -v sdkmanager); fi
+            "$manager" "--sdk_root=$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"
+
+      - name: İmzalı APK hazırla
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle -p Android :app:assembleRelease "-PappVersion=$VERSION" "-PappCode=$CODE" "-PupdateRepository=$GITHUB_REPOSITORY"
           mkdir -p release-files
-          cp Android/app/build/outputs/apk/release/app-release.apk release-files/PersonelTakip.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify release-files/PersonelTakip.apk
-          digest=$(sha256sum release-files/PersonelTakip.apk | cut -d' ' -f1)
-          printf '{"versionCode":%s,"versionName":"%s","sha256":"%s"}\n' "$code" "$version" "$digest" > release-files/personel-android.json
+          apk=release-files/PersonelTakip.apk
+          cp Android/app/build/outputs/apk/release/app-release.apk "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          digest=$(sha256sum "$apk" | cut -d' ' -f1)
+          printf '{"versionCode":%s,"versionName":"%s","sha256":"%s"}\n' \
+            "$CODE" "$VERSION" "$digest" > release-files/personel-android.json
+
+      - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.publish == 'true'
+        with:
+          name: PersonelTakip-${{ steps.version.outputs.name }}
+          path: release-files/
+          if-no-files-found: error
+
       - name: GitHub Release yayımla
         if: steps.version.outputs.publish == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          RELEASE_NAME: ${{ steps.version.outputs.name }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TARGET_COMMIT: ${{ steps.signing.outputs.commit }}
+          VERSION: ${{ steps.version.outputs.name }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            flags=(--verify-tag)
-          else
-            flags=(--target "$GITHUB_SHA")
-          fi
-          gh release create "$RELEASE_TAG" release-files/PersonelTakip.apk release-files/personel-android.json "${flags[@]}" --latest=false --title "Personel Takip $RELEASE_NAME"
+          gh release create "$TAG" release-files/PersonelTakip.apk release-files/personel-android.json \
+            --repo "$GITHUB_REPOSITORY" --target "$TARGET_COMMIT" --title "Personel Takip $VERSION" \
+            --notes "Otomatik derlenen Android test sürümü $VERSION."
