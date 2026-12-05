@@ -20,7 +20,7 @@ Yerelde JDK 17, Android SDK 35 ve Gradle 8.11.1 ile çalıştırılabilir.
 
 ## GitHub Releases
 
-**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.5, sürüm kodu 1006. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.6 ve 1007).
+**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.6, sürüm kodu 1007. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.7 ve 1008).
 
 İlk çalıştırmada Actions, Android/personel-ci-test-signing.p12 dosyasını varsayılan dala kaydeder. Sonraki derlemelerde aynı test imzası kullanılır. Açık depodaki anahtar yalnızca test içindir. Üretim dağıtımı için özel bir anahtar kullanın.
 
@@ -53,3 +53,5 @@ adb -s TABLET_SERI_NUMARASI shell dpm set-device-owner tr.interfon.personeltakip
 - Yönetilen işletme tabletinde dağıtım için yalnızca işletmenin kontrol ettiği özel APK imza anahtarını kullanın. Açık test anahtarıyla imzalanmış mevcut kurulumla farklı bir imza arasında yerinde APK güncellemesi yapılamaz.
 - Yeni Android sürümü görüldüğünde devam etmek için güncellenmesi gerekir. Son görülen zorunlu sürüm çevrimdışı da geçerlidir. İnternete erişilmeyen ve henüz zorunlu güncelleme görülmeyen bir açılışta son eşitlenen kayıtlar görüntülenebilir. Yönetilen tablet kurulumunu Android paket yükleyicisi arka planda tamamlar.
 - Personelin son mesai özeti ve son alınan kendi raporu cihazda şifreli saklanır. Çevrimdışı görünümün tarihi ekranda belirtilir. Uygulama yeniden açılışta oturum ekranına dönmüşse **Son Kayıtlarımı Çevrimdışı Aç** seçeneği telefonun ekran kilidini kullanır. Bu seçenek için personele ait kayıtların önce eşitlenmiş olması gerekir. **Oturumu Kapat** bu kopyayı siler.
+
+Android 0.1.6 sürümünde yeni yönetici hesabı, okutma yetkileri ve gün içi mesai sırası için güncel API paketini önce yükleyin.

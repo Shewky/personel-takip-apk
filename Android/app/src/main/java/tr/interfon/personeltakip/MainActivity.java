@@ -88,6 +88,9 @@ public final class MainActivity extends Activity {
     private boolean updateChecking;
     private AlertDialog updatePrompt;
     private static final int OFFLINE_UNLOCK = 125;
+    private static final int SCAN_ADMIN = 126;
+    private boolean canManageAdmins;
+    private boolean canScanAsAdmin;
     private Updates.Release requiredUpdate;
     private boolean installingUpdate;
     private boolean offlineReadOnly;
@@ -95,7 +98,7 @@ public final class MainActivity extends Activity {
     private long nextReportSync;
     private final Runnable updateCheck = () -> checkUpdates(false);
     private final Runnable clearScanResult = () -> {
-        if (screen.equals("tablet")) message("", false);
+        if (screen.equals("tablet") || screen.equals("adminScanner")) message("", false);
     };
 
     @Override public void onCreate(Bundle state) {
@@ -371,6 +374,8 @@ public final class MainActivity extends Activity {
                 ApiClient.json("username", username, "password", password), ""), response -> {
                 token = response.getString("token");
                 admin = response.getString("role").equals("ADMIN");
+                canManageAdmins = admin && response.optBoolean("canManageAdmins");
+                canScanAsAdmin = admin && response.optBoolean("canScan");
                 mustChange = response.optBoolean("passwordChangeRequired");
                 pass.setText("");
                 offlineReadOnly = false;
@@ -424,8 +429,28 @@ public final class MainActivity extends Activity {
         screen("home", admin ? "Yönetim" : "Personel Takip", null, true);
         if (admin) {
             button("Personel Listesi ve Raporlar", true, this::employees);
-            button("Personel Oluştur", false, this::createEmployee);
+            button("Kullanıcı Oluştur", false, this::createEmployee);
             button("Tablet Eşleştir", false, this::newTablet);
+            if (canManageAdmins) button("Yönetici Okutma Yetkileri", false, this::adminScanners);
+            LinearLayout scannerActions = new LinearLayout(this);
+            scannerActions.setOrientation(LinearLayout.VERTICAL);
+            add(scannerActions, 0, 8);
+            showAdminScanAction(scannerActions);
+            int pageId = viewId;
+            String bearer = token;
+            jobs.execute(() -> {
+                try {
+                    JSONObject access = api.object("GET", "/v1/admin/scanner-status", null, bearer);
+                    handler.post(() -> {
+                        if (pageId != viewId || !bearer.equals(token) || isFinishing()) return;
+                        boolean enabled = access.optBoolean("canScan");
+                        if (enabled != canScanAsAdmin) {
+                            canScanAsAdmin = enabled;
+                            showAdminScanAction(scannerActions);
+                        }
+                    });
+                } catch (Exception ignored) {}
+            });
         } else {
             welcome = text("Mesai durumu yükleniyor…", 22, INK, true);
             add(welcome, 2, 10);
@@ -438,7 +463,10 @@ public final class MainActivity extends Activity {
             refreshWork();
         }
         button("Parolamı Değiştir", false, this::password);
-        button("Oturumu Kapat", false, this::logout);
+        button("Oturumu Kapat", false, () -> new AlertDialog.Builder(this)
+            .setTitle("Oturumu kapatmak istediğinizden emin misiniz?")
+            .setNegativeButton("Vazgeç", null)
+            .setPositiveButton("Oturumu Kapat", (dialog, which) -> logout()).show());
     }
 
 
@@ -511,7 +539,9 @@ public final class MainActivity extends Activity {
                 WHEN.format(started) + " tarihinde mesaiye başladın.";
             String end = state.equals("OUT") ? "\nÇıkış yaptığın saat " + when(work, "endUtc") :
                 state.equals("BREAK") ? "\nMolan " + when(work, "breakStartUtc") + " saatinde başladı." : "";
-            workSummary.setText(start + end + "\n" + work.optLong("breakSeconds") / 60 + " dakika mola kullandın." +
+            int shiftNumber = work.optInt("shiftNumber");
+            String ordinal = today && shiftNumber > 1 ? "\nBugün başlattığınız " + shiftNumber + ". mesainiz." : "";
+            workSummary.setText(start + ordinal + end + "\n" + work.optLong("breakSeconds") / 60 + " dakika mola kullandın." +
                 "\nToplam mesai " + hours(work.optLong("grossSeconds")) + " · Net çalışma " + hours(work.optLong("netSeconds")));
         }
         actions.removeAllViews();
@@ -737,6 +767,15 @@ public final class MainActivity extends Activity {
         } else if (request == SCAN_TABLET_KEY && result == RESULT_OK && data != null) {
             ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
             if (scan != null && scan.getContents() != null) saveTabletKeyFromQr(scan.getContents());
+        } else if (request == SCAN_ADMIN && result == RESULT_OK && data != null) {
+            ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
+            if (scan != null && scan.getContents() != null && admin && screen.equals("adminScanner")) {
+                String bearer = token;
+                task("QR doğrulanıyor…", () -> api.object("POST", "/v1/admin/scan",
+                    ApiClient.json("qr", scan.getContents()), bearer), response ->
+                    showScanResult(operationLabel(response.optString("operation")) + " kaydedildi · " +
+                        response.optString("employee")), true);
+            }
         } else if (request == SCAN_QR && result == RESULT_OK) {
             ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
             if (scan != null && scan.getContents() != null) {
@@ -843,6 +882,7 @@ public final class MainActivity extends Activity {
 
     private void openAdminSettings() {
         if (requiredUpdate != null) { showRequiredUpdate(); return; }
+        if (!settings.tabletMode()) { configuration(); return; }
         screen("adminSettings", "Yönetici Girişi", this::startScreen, false);
         EditText user = field("Yönetici kullanıcı adı", "", TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         EditText pass = field("Yönetici parolası", "", PASS);
@@ -1012,22 +1052,73 @@ public final class MainActivity extends Activity {
         }, true);
     }
 
+    private void showAdminScanAction(LinearLayout holder) {
+        holder.removeAllViews();
+        if (!canScanAsAdmin) return;
+        LinearLayout previous = page;
+        page = holder;
+        try { button("GİRİŞ-ÇIKIŞ OKUT", true, this::adminScanner); }
+        finally { page = previous; }
+    }
+
+    private void adminScanner() {
+        screen("adminScanner", "Yönetici Okutucu", this::home, false);
+        note("Personelin giriş, çıkış veya mola QR kodunu ön kameraya gösterin.");
+        button("GİRİŞ-ÇIKIŞ OKUT", true, () -> {
+            handler.removeCallbacks(clearScanResult);
+            openFrontQr(SCAN_ADMIN, "Personel QR kodunu okutun");
+        });
+    }
+
+    private void adminScanners() {
+        screen("adminScanners", "Yönetici Okutma Yetkileri", this::home, false);
+        String bearer = token;
+        task("Yöneticiler yükleniyor…", () -> api.array("/v1/admin/scanners", bearer), users -> {
+            for (int index = 0; index < users.length(); index++) {
+                JSONObject user = users.getJSONObject(index);
+                int id = user.getInt("id");
+                boolean enabled = user.optBoolean("enabled");
+                card(user.optString("fullName"), user.optString("username") +
+                    (enabled ? " · Okutma açık" : " · Okutma kapalı"));
+                button(enabled ? "Okutmayı Kapat" : "Okutmayı Aç", !enabled, () ->
+                    task("Yetki kaydediliyor…", () -> api.object("PUT", "/v1/admin/scanners/" + id,
+                        ApiClient.json("enabled", !enabled), bearer), ignored -> {
+                            adminScanners();
+                        }, true));
+            }
+        }, true);
+    }
+
     private void createEmployee() {
-        screen("newEmployee", "Personel Oluştur", this::home, false);
+        screen("newEmployee", "Kullanıcı Oluştur", this::home, false);
         EditText number = field("Personel numarası", "", TEXT);
         EditText name = field("Ad soyad", "", TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         EditText date = field("İşe giriş tarihi (YYYY-MM-DD)", LocalDate.now(TURKEY).toString(), TEXT);
         EditText username = field("Kullanıcı adı", "", TEXT);
         EditText temporary = field("Geçici parola", "", PASS);
-        button("Personeli Kaydet", true, () -> {
+        CheckBox adminRole = new CheckBox(this);
+        adminRole.setText("Yönetici hesabı");
+        CheckBox scanner = new CheckBox(this);
+        scanner.setText("Giriş-çıkış okutabilsin");
+        scanner.setEnabled(false);
+        if (canManageAdmins) {
+            add(adminRole, 6, 2);
+            add(scanner, 0, 8);
+            adminRole.setOnCheckedChangeListener((view, selected) -> {
+                scanner.setEnabled(selected);
+                if (!selected) scanner.setChecked(false);
+            });
+        }
+        button("Kullanıcıyı Kaydet", true, () -> {
             try {
                 JSONObject body = ApiClient.json("employeeNumber", value(number).trim(), "fullName", value(name).trim(),
                     "hireDate", LocalDate.parse(value(date).trim()).toString(), "username", value(username).trim(),
-                    "temporaryPassword", value(temporary));
+                    "temporaryPassword", value(temporary), "role", adminRole.isChecked() ? "ADMIN" : "PERSONEL",
+                    "canScan", adminRole.isChecked() && scanner.isChecked());
                 String bearer = token;
                 task("Personel kaydediliyor…", () -> api.object("POST", "/v1/admin/employees", body, bearer), response -> {
                     employees();
-                    message("Personel hesabı oluşturuldu.", false);
+                    message(adminRole.isChecked() ? "Yönetici hesabı oluşturuldu." : "Personel hesabı oluşturuldu.", false);
                 }, true);
             } catch (Exception error) { message(formError(error), true); }
         });
@@ -1132,7 +1223,9 @@ public final class MainActivity extends Activity {
             detail.append("\n\nToplam mola: ").append(hours(pauses))
                 .append("\nBrüt mesai: ").append(hours(gross))
                 .append("\nNet çalışma: ").append(hours(Math.max(0, gross - pauses)));
-            card(shift.isNull("endUtc") ? "Devam eden mesai" : "Tamamlanan mesai", detail.toString());
+            String shiftState = shift.isNull("endUtc") ? "Devam eden mesai" : "Tamamlanan mesai";
+            int sequence = shift.optInt("shiftNumber");
+            card(sequence > 0 ? sequence + ". mesai · " + shiftState : shiftState, detail.toString());
         }
 
         heading("İzinler");
