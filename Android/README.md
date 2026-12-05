@@ -20,8 +20,20 @@ Yerelde JDK 17, Android SDK 35 ve Gradle 8.11.1 ile çalıştırılabilir.
 
 ## GitHub Releases
 
-**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.2, sürüm kodu 1003. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.3 ve 1004).
+**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.3, sürüm kodu 1004. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.4 ve 1005).
 
 İlk çalıştırmada Actions, Android/personel-ci-test-signing.p12 dosyasını varsayılan dala kaydeder. Sonraki derlemelerde aynı test imzası kullanılır. Açık depodaki anahtar yalnızca test içindir. Üretim dağıtımı için özel bir anahtar kullanın.
 
 Release, PersonelTakip.apk ve personel-android.json dosyalarını içerir. Kurulu APK farklı imzalıysa ilk geçişte uygulamanın yeniden kurulması gerekir.
+
+## Web paneli ve Android 0.1.3
+
+GitHub Actions üzerinden Android APK ve yeni Personel API paketini derleyin. Mesai durumuna göre değişen Android ana ekranı için önce API paketini güncelleyin.
+
+1. Derlenen PersonelApi-win-x64 paketini açın ve aynı adlı klasörü Personel_Kurulum.hta dosyasının yanına koyun.
+2. Güncel HTA içinde Ayarlar → API ve Web Panelini Güncelle düğmesini kullanın. Bu adım PersonelApi hizmetini kısa süreyle yeniden başlatır.
+3. Ayarlar → Cihaz Bağla bölümündeki /panel adresini iPhone veya iPad üzerinde Safari ile açın. Cihaz ana bilgisayar ile aynı işletme ağında olmalıdır.
+
+Safari, API adresiyle eşleşen ve cihazın güvendiği bir HTTPS sertifikası ister. Kurulu özel sertifikanız iOS üzerinde uygun bir güven profiliyle yüklenmiş olmalı ve tam güven açık olmalıdır. Kurumun geçerli HTTPS sertifikası ve sunucu adı varsa bu adres de kullanılabilir. Kamera okutması sırasında Safari kamera izni ister. Windows üzerindeki ana bilgisayarın genel sertifika dosyası C:\Program Files\PersonelTakip\PersonelApi.cer konumundadır. Özel anahtarı personele dağıtmayın.
+
+Panelde personel girişi, parola değiştirme, mesai/mola QR işlemleri, kamera veya barkod okuyucuyla QR okutma, çalışma ve izin kayıtları ile yönetim ekranları bulunur. Kamera okutucusu için yönetimden alınan cihaz eşleştirme anahtarı gerekir.
