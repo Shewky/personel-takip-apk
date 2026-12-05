@@ -84,26 +84,44 @@ public final class MainActivity extends Activity {
     private ImageView qrImage;
     private long qrExpiry;
     private final Runnable countdown = this::qrTick;
-    private boolean checkedUpdate;
+    private long nextUpdateCheck;
     private boolean updateChecking;
     private AlertDialog updatePrompt;
+    private static final int OFFLINE_UNLOCK = 125;
+    private Updates.Release requiredUpdate;
+    private boolean installingUpdate;
+    private boolean offlineReadOnly;
+    private JSONObject offline = new JSONObject();
+    private long nextReportSync;
+    private final Runnable updateCheck = () -> checkUpdates(false);
+    private final Runnable clearScanResult = () -> {
+        if (screen.equals("tablet")) message("", false);
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         settings = new LocalSettings(this);
         api = new ApiClient(settings);
         updates = new Updates(this, settings);
-        if (settings.tabletMode()) tablet(); else login();
+        requiredUpdate = settings.requiredUpdate();
+        try { offline = settings.offlineRecords(); } catch (Exception ignored) {}
+        startScreen();
+        applyTabletPolicy();
     }
 
     @Override protected void onResume() {
         super.onResume();
         visible = true;
-        if ("qr".equals(screen)) qrTick();
+        if (requiredUpdate != null) showRequiredUpdate();
+        else if ("qr".equals(screen)) qrTick();
+        if (settings.tabletMode() && TabletPolicy.managed(this) &&
+            getSystemService(android.app.ActivityManager.class).getLockTaskModeState() == android.app.ActivityManager.LOCK_TASK_MODE_NONE)
+            applyTabletPolicy();
         refreshWork();
-        if (!checkedUpdate) {
-            checkedUpdate = true;
-            checkUpdates(false);
+        if (!updateChecking) {
+            long delay = nextUpdateCheck - SystemClock.elapsedRealtime();
+            if (delay <= 0) checkUpdates(false);
+            else handler.postDelayed(updateCheck, delay);
         }
     }
 
@@ -117,6 +135,7 @@ public final class MainActivity extends Activity {
         visible = false;
         handler.removeCallbacks(workRefresh);
         handler.removeCallbacks(countdown);
+        handler.removeCallbacks(updateCheck);
         super.onPause();
     }
 
@@ -127,19 +146,25 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (screen.equals("login") || screen.equals("tablet")) { super.onBackPressed(); return; }
-        if (screen.equals("settings") && settings.tabletMode()) { tablet(); return; }
-        if (screen.equals("home") || screen.equals("password")) { logout(); return; }
-        startScreen();
+        if (settings.tabletMode()) {
+            if (!screen.equals("tablet") && requiredUpdate == null) tablet();
+            return;
+        }
+        moveTaskToBack(true);
+    }
+
+    private void applyTabletPolicy() {
+        try { TabletPolicy.apply(this, settings.tabletMode()); }
+        catch (RuntimeException error) { message("Android kiosk ilkesi uygulanamadı: " + errorText(error), true); }
     }
 
     private void startScreen() {
-        if (settings.tabletMode() && token.isEmpty()) tablet();
+        if (settings.tabletMode()) tablet();
+        else if (offlineReadOnly) offlineHome();
         else if (token.isEmpty()) login();
         else if (mustChange) password();
         else home();
     }
-
     private void screen(String key, String title, Runnable back, boolean showSettings) {
         handler.removeCallbacks(workRefresh);
         screen = key;
@@ -147,7 +172,7 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(countdown);
         if (!"qr".equals(key)) {
             qrOperation = null;
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (!settings.tabletMode()) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
 
         LinearLayout root = new LinearLayout(this);
@@ -170,7 +195,7 @@ public final class MainActivity extends Activity {
         if (back != null) header.addView(small("‹", "Geri", back), new LinearLayout.LayoutParams(dp(44), dp(46)));
         TextView heading = text(title, 24, INK, true);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        if (showSettings) header.addView(small("⚙", "Ayarlar", this::configuration), new LinearLayout.LayoutParams(dp(48), dp(46)));
+        if (showSettings) header.addView(small("⚙", "Ayarlar", this::openAdminSettings), new LinearLayout.LayoutParams(dp(48), dp(46)));
         root.addView(header);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -295,6 +320,7 @@ public final class MainActivity extends Activity {
     @FunctionalInterface private interface Done<T> { void accept(T value) throws Exception; }
 
     private <T> void task(String label, Work<T> work, Done<T> done, boolean userSession) {
+        if (requiredUpdate != null) { showRequiredUpdate(); return; }
         if (busy) { message("Önceki işlem tamamlanıyor.", false); return; }
         busy = true;
         message(label, false);
@@ -347,13 +373,25 @@ public final class MainActivity extends Activity {
                 admin = response.getString("role").equals("ADMIN");
                 mustChange = response.optBoolean("passwordChangeRequired");
                 pass.setText("");
+                offlineReadOnly = false;
+                if (admin || mustChange) {
+                    clearOffline();
+                } else {
+                    String account = response.optString("employeeId", username);
+                    if (!account.equals(offline.optString("account"))) clearOffline();
+                    offline.put("account", account);
+                    nextReportSync = 0;
+                }
                 if (mustChange) password(); else home();
             }, false);
         });
-        button("Tablet Okutucu", false, this::tablet);
+        if (offline.has("work") || offline.has("report"))
+            button("Son Kayıtlarımı Çevrimdışı Aç", false, this::unlockOffline);
     }
 
     private void logout() {
+        clearOffline();
+        offlineReadOnly = false;
         if (!token.isEmpty()) {
             String old = token;
             jobs.execute(() -> { try { api.object("POST", "/v1/logout", null, old); } catch (Exception ignored) {} });
@@ -380,7 +418,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void startAfterPasswordBack() { if (mustChange) logout(); else home(); }
+    private void startAfterPasswordBack() { if (mustChange) moveTaskToBack(true); else home(); }
 
     private void home() {
         screen("home", admin ? "Yönetim" : "Personel Takip", null, true);
@@ -406,7 +444,7 @@ public final class MainActivity extends Activity {
 
     private void refreshWork() {
         handler.removeCallbacks(workRefresh);
-        if (!visible || admin || token.isEmpty() || (!screen.equals("home") && !screen.equals("qr"))) return;
+        if (requiredUpdate != null || !visible || admin || token.isEmpty() || (!screen.equals("home") && !screen.equals("qr"))) return;
         int page = viewId;
         if (workRequestPage == page) return;
         workRequestPage = page;
@@ -421,7 +459,12 @@ public final class MainActivity extends Activity {
                         home();
                         return;
                     }
-                    if (screen.equals("home")) showWork(work);
+                    if (requiredUpdate != null) return;
+                    if (screen.equals("home")) {
+                        rememberWork(work);
+                        showWork(work, true);
+                        syncLatestReport(bearer);
+                    }
                     handler.postDelayed(workRefresh, 8000);
                 });
             } catch (Exception error) {
@@ -433,10 +476,15 @@ public final class MainActivity extends Activity {
                         message("Oturum sona erdi. Yeniden giriş yapın.", true);
                         return;
                     }
+                    if (requiredUpdate != null) return;
                     if (screen.equals("home")) {
                         actions.removeAllViews();
-                        welcome.setText("Mesai durumu alınamadı");
-                        workSummary.setText(errorText(error));
+                        JSONObject saved = offline.optJSONObject("work");
+                        if (saved != null) showWork(saved, false);
+                        else {
+                            welcome.setText("Mesai durumu alınamadı");
+                            workSummary.setText(errorText(error));
+                        }
                     }
                     handler.postDelayed(workRefresh, 8000);
                 });
@@ -451,7 +499,7 @@ public final class MainActivity extends Activity {
         return list;
     }
 
-    private void showWork(JSONObject work) {
+    private void showWork(JSONObject work, boolean live) {
         welcome.setText("Hoş geldin " + work.optString("fullName"));
         String state = work.optString("state");
         if (work.isNull("startUtc")) {
@@ -467,6 +515,10 @@ public final class MainActivity extends Activity {
                 "\nToplam mesai " + hours(work.optLong("grossSeconds")) + " · Net çalışma " + hours(work.optLong("netSeconds")));
         }
         actions.removeAllViews();
+        if (!live) {
+            workSummary.append("\nSon alınan özet · " + when(offline, "workAt"));
+            return;
+        }
         LinearLayout previous = this.page;
         this.page = actions;
         try {
@@ -484,13 +536,96 @@ public final class MainActivity extends Activity {
         } finally { this.page = previous; }
     }
 
+    private void clearOffline() {
+        offline = new JSONObject();
+        nextReportSync = 0;
+        settings.clearOfflineRecords();
+    }
+
+    private void rememberWork(JSONObject work) {
+        if (!offline.has("account")) return;
+        Instant now = Instant.now();
+        Instant previous = Instant.parse(offline.optString("workAt", Instant.EPOCH.toString()));
+        if (previous.plusSeconds(30).isAfter(now) && work.optString("state").equals(
+            offline.optJSONObject("work") == null ? "" : offline.optJSONObject("work").optString("state"))) return;
+        try {
+            offline.put("work", work).put("workAt", now.toString());
+            settings.offlineRecords(offline);
+        } catch (Exception ignored) {}
+    }
+
+    private void rememberReport(JSONObject report, LocalDate date) {
+        if (!offline.has("account") || report.toString().length() > 2 * 1024 * 1024) return;
+        try {
+            offline.put("report", report).put("reportDate", date.toString()).put("reportAt", Instant.now().toString());
+            settings.offlineRecords(offline);
+        } catch (Exception ignored) {}
+    }
+
+    private void syncLatestReport(String bearer) {
+        if (SystemClock.elapsedRealtime() < nextReportSync) return;
+        nextReportSync = SystemClock.elapsedRealtime() + 300000;
+        LocalDate date = LocalDate.now(TURKEY);
+        jobs.execute(() -> {
+            try {
+                JSONObject report = api.object("GET", "/v1/report?date=" + date, null, bearer);
+                handler.post(() -> {
+                    if (bearer.equals(token) && !settings.tabletMode() && !admin && !isFinishing())
+                        rememberReport(report, date);
+                });
+            } catch (Exception ignored) {
+                handler.post(() -> { if (bearer.equals(token)) nextReportSync = SystemClock.elapsedRealtime() + 30000; });
+            }
+        });
+    }
+
+    private void unlockOffline() {
+        if (requiredUpdate != null) { showRequiredUpdate(); return; }
+        android.app.KeyguardManager lock = getSystemService(android.app.KeyguardManager.class);
+        Intent unlock = lock.createConfirmDeviceCredentialIntent("Son Kayıtlarım", "Telefonun ekran kilidiyle kimliğinizi doğrulayın.");
+        if (unlock == null) {
+            message("Çevrimdışı kayıtları yeniden açmak için telefonda ekran kilidi gerekir.", true);
+            return;
+        }
+        startActivityForResult(unlock, OFFLINE_UNLOCK);
+    }
+
+    private void offlineHome() {
+        screen("offline", "Personel Takip", () -> { offlineReadOnly = false; login(); }, false);
+        note("Çevrimdışı · Son kaydedilen bilgiler");
+        JSONObject work = offline.optJSONObject("work");
+        if (work != null) {
+            welcome = text("", 22, INK, true); add(welcome, 2, 10);
+            workSummary = text("", 16, INK, false); add(workSummary, 0, 12);
+            actions = new LinearLayout(this);
+            showWork(work, false);
+        }
+        if (offline.has("report")) button("Çalışma ve İzin Kayıtlarım", true, () -> {
+            screen("report", "Çalışma ve İzin", this::offlineHome, false);
+            showOfflineReport();
+        });
+    }
+
+    private boolean showOfflineReport() {
+        JSONObject saved = offline.optJSONObject("report");
+        if (saved == null) return false;
+        note("Çevrimdışı · Rapor tarihi " + offline.optString("reportDate") +
+            "\nSon eşitleme " + when(offline, "reportAt"));
+        try { renderReport(null, LocalDate.parse(offline.optString("reportDate")), saved,
+            Instant.parse(offline.optString("reportAt"))); }
+        catch (Exception error) { message("Son alınan rapor açılamadı.", true); }
+        return true;
+    }
+
     private void tablet() {
-        screen("tablet", "Tablet Okutucu", () -> { if (token.isEmpty()) login(); else home(); }, true);
+        screen("tablet", "Tablet Okutucu", settings.tabletMode() ? null : this::startScreen, true);
+        if (settings.tabletMode()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         heading("Personel QR kodu");
         note("Personel telefonundaki giriş, çıkış veya mola kodunu ön kameraya gösterin.");
         if (!settings.hasCertificate()) button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
         button("GİRİŞ-ÇIKIŞ OKUT", true, () -> {
             try {
+                handler.removeCallbacks(clearScanResult);
                 if (settings.tabletKey().isEmpty()) { message("Ayarlardan tablet anahtarını girin.", true); return; }
                 openFrontQr(SCAN_QR, "Personel QR kodunu okutun");
             } catch (Exception error) { message(errorText(error), true); }
@@ -498,6 +633,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openEnrollment() {
+        if (requiredUpdate != null) { showRequiredUpdate(); return; }
         if (busy) { message("Önceki işlem tamamlanıyor.", false); return; }
         try {
             int camera = -1;
@@ -530,6 +666,7 @@ public final class MainActivity extends Activity {
             }
         }, removedKey -> {
             token = ""; mustChange = false; admin = false;
+            clearOffline();
             if (returnToTablet) tablet(); else login();
             message(removedKey ? "API doğrulandı. Tablet eşleştirme anahtarını Ayarlar bölümüne girin." :
                 "API doğrulandı ve bağlantı kaydedildi.", false);
@@ -537,6 +674,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openFrontQr(int request, String prompt) {
+        if (requiredUpdate != null) { showRequiredUpdate(); return; }
         if (busy) { message("Önceki işlem tamamlanıyor.", false); return; }
         try {
             int cameraId = frontCameraId();
@@ -562,8 +700,11 @@ public final class MainActivity extends Activity {
         }
         try {
             settings.tabletKey(raw.substring(TABLET_KEY_PREFIX.length()));
-            View manualKey = page.findViewWithTag("manualTabletKey");
-            if (manualKey instanceof EditText) ((EditText) manualKey).setText("");
+            settings.enableTablet();
+            token = ""; admin = false; mustChange = false;
+            clearOffline();
+            tablet();
+            applyTabletPolicy();
             message("Tablet anahtarı kaydedildi.", false);
         } catch (Exception error) { message(errorText(error), true); }
     }
@@ -583,7 +724,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == SCAN_ENROLLMENT && result == RESULT_OK && data != null) {
+        if (requiredUpdate != null && request != Updates.INSTALL_PERMISSION) {
+            showRequiredUpdate();
+            return;
+        }
+        if (request == OFFLINE_UNLOCK && result == RESULT_OK && requiredUpdate == null) {
+            offlineReadOnly = true;
+            offlineHome();
+        } else if (request == SCAN_ENROLLMENT && result == RESULT_OK && data != null) {
             ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
             if (scan != null && scan.getContents() != null) enrollFromQr(scan.getContents());
         } else if (request == SCAN_TABLET_KEY && result == RESULT_OK && data != null) {
@@ -596,12 +744,18 @@ public final class MainActivity extends Activity {
                 String code = scan.getContents();
                 task("QR doğrulanıyor…", () -> api.object("POST", "/v1/scan",
                     ApiClient.json("qr", code), settings.tabletKey()), response ->
-                    message(operationLabel(response.optString("operation")) + " kaydedildi · " +
-                        response.optString("employee"), false), false);
+                    showScanResult(operationLabel(response.optString("operation")) + " kaydedildi · " +
+                        response.optString("employee")), false);
             }
         } else if (request == Updates.INSTALL_PERMISSION) {
             updates.resumeInstall();
         }
+    }
+
+    private void showScanResult(String text) {
+        handler.removeCallbacks(clearScanResult);
+        message(text, false);
+        handler.postDelayed(clearScanResult, 30000);
     }
 
     private static String operationLabel(String type) {
@@ -674,7 +828,7 @@ public final class MainActivity extends Activity {
 
     private void qrTick() {
         handler.removeCallbacks(countdown);
-        if (!visible || !screen.equals("qr")) return;
+        if (requiredUpdate != null || !visible || !screen.equals("qr")) return;
         long remaining = qrExpiry - SystemClock.elapsedRealtime();
         if (remaining <= 0) { loadQr(); return; }
         qrCounter.setText((remaining + 999) / 1000 + " saniye kaldı");
@@ -687,6 +841,29 @@ public final class MainActivity extends Activity {
         QrImage(Bitmap bitmap, long expires) { this.bitmap = bitmap; this.expires = expires; }
     }
 
+    private void openAdminSettings() {
+        if (requiredUpdate != null) { showRequiredUpdate(); return; }
+        screen("adminSettings", "Yönetici Girişi", this::startScreen, false);
+        EditText user = field("Yönetici kullanıcı adı", "", TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        EditText pass = field("Yönetici parolası", "", PASS);
+        button("Ayarları Aç", true, () -> {
+            String username = value(user).trim(), password = value(pass);
+            pass.setText("");
+            task("Yönetici doğrulanıyor…", () -> {
+                JSONObject response = api.object("POST", "/v1/login",
+                    ApiClient.json("username", username, "password", password), "");
+                try {
+                    if (!"ADMIN".equals(response.optString("role")) || response.optBoolean("passwordChangeRequired"))
+                        throw new IllegalArgumentException("Geçerli bir yönetici hesabıyla giriş yapın.");
+                } finally {
+                    try { api.object("POST", "/v1/logout", null, response.getString("token")); }
+                    catch (Exception ignored) {}
+                }
+                return response;
+            }, ignored -> configuration(), false);
+        });
+    }
+
     private void configuration() {
         screen("settings", "Ayarlar", this::startScreen, false);
         note("Kurulu uygulama sürümü " + BuildConfig.VERSION_NAME);
@@ -697,7 +874,9 @@ public final class MainActivity extends Activity {
         EditText endpoint = field("Yerel API adresi", settings.endpoint(), TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         EditText repo = field("Güncelleme için GitHub deposu", settings.repository(), TEXT);
         CheckBox tabletMode = new CheckBox(this);
-        tabletMode.setText("Açılışta tablet okutucuya geç");
+        tabletMode.setText("Bu cihaz tablet okutucu olarak çalışsın");
+        if (!TabletPolicy.managed(this))
+            note("Tam kiosk ve yeniden açılış için tablet Android cihaz sahibi olarak hazırlanmalıdır.");
         tabletMode.setChecked(settings.tabletMode());
         add(tabletMode, 6, 8);
         button("Tablet Anahtarı QR Kodunu Okut", false, () -> {
@@ -708,7 +887,6 @@ public final class MainActivity extends Activity {
             openFrontQr(SCAN_TABLET_KEY, "Tablet anahtarı QR kodunu ön kameraya gösterin");
         });
         EditText key = field("Yeni tablet anahtarı", "", PASS);
-        key.setTag("manualTabletKey");
         note("Mevcut tablet anahtarını korumak için kutuyu boş bırakın.");
         button("Ayarları Kaydet", true, () -> {
             try {
@@ -716,13 +894,19 @@ public final class MainActivity extends Activity {
                 String device = value(key).trim();
                 if (!device.isEmpty() && !isTabletKey(device))
                     throw new IllegalArgumentException("Tablet anahtarı geçersiz.");
-                settings.save(value(endpoint), value(repo), tabletMode.isChecked());
+                settings.save(value(endpoint), value(repo), tabletMode.isChecked() || !device.isEmpty());
                 if (!previous.equals(settings.endpoint())) {
                     token = ""; admin = false; mustChange = false;
+                    clearOffline();
                     if (device.isEmpty()) settings.tabletKey("");
                 }
                 if (!device.isEmpty()) settings.tabletKey(device);
+                if (settings.tabletMode()) {
+                    token = ""; admin = false; mustChange = false;
+                    clearOffline();
+                } else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 startScreen();
+                applyTabletPolicy();
                 message("Ayarlar kaydedildi.", false);
             } catch (Exception error) { message(errorText(error), true); }
         });
@@ -730,35 +914,89 @@ public final class MainActivity extends Activity {
     }
 
     private void checkUpdates(boolean manual) {
-        if (updateChecking || (updatePrompt != null && updatePrompt.isShowing())) return;
+        handler.removeCallbacks(updateCheck);
+        if (updateChecking) return;
         if (settings.repository().isEmpty()) {
-            if (manual) message("Ayarları kaydedip GitHub depo adını girin.", true);
+            if (manual) message("Ayarlar bölümünde GitHub deposunu kaydedin.", true);
             return;
         }
         updateChecking = true;
+        nextUpdateCheck = SystemClock.elapsedRealtime() + 60000;
         jobs.execute(() -> {
             try {
                 Updates.Release release = updates.find();
                 handler.post(() -> {
                     updateChecking = false;
-                    if (!visible || isFinishing()) return;
-                    if (release != null) {
-                        updatePrompt = new AlertDialog.Builder(this).setTitle("Yeni güncelleme bulundu")
-                            .setMessage("Sürüm " + release.version)
-                            .setNegativeButton("Daha Sonra", null)
-                            .setPositiveButton("İndir ve Güncelle", (dialog, which) ->
-                                task("APK indiriliyor…", () -> updates.download(release),
-                                    file -> updates.offerInstall(file), false))
-                            .show();
-                    } else if (manual) message("Kurulu sürüm " + BuildConfig.VERSION_NAME + ". Daha yeni yayımlanmış sürüm yok.", false);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (release != null && (requiredUpdate == null || release.code >= requiredUpdate.code)) {
+                        requiredUpdate = release;
+                        try { settings.requiredUpdate(release); }
+                        catch (org.json.JSONException ignored) {}
+                        handler.removeCallbacks(countdown);
+                        handler.removeCallbacks(workRefresh);
+                    }
+                    if (requiredUpdate != null) showRequiredUpdate();
+                    else if (manual && visible) message("Kurulu sürüm " + BuildConfig.VERSION_NAME + ". Daha yeni sürüm yok.", false);
+                    if (visible) handler.postDelayed(updateCheck, 60000);
                 });
             } catch (Exception error) {
-                handler.post(() -> { updateChecking = false; if (manual && visible) message(errorText(error), true); });
+                handler.post(() -> {
+                    updateChecking = false;
+                    if (manual && visible) message(errorText(error), true);
+                    if (visible) handler.postDelayed(updateCheck, 60000);
+                });
             }
         });
     }
 
+    private void showRequiredUpdate() {
+        if (!visible || isFinishing() || isDestroyed() || requiredUpdate == null ||
+            (updatePrompt != null && updatePrompt.isShowing())) return;
+        updatePrompt = new AlertDialog.Builder(this).setTitle("Güncelleme zorunlu")
+            .setMessage("Devam etmek için Personel Takip " + requiredUpdate.version + " sürümünü yükleyin.")
+            .setCancelable(false).setPositiveButton("İndir ve Güncelle", null).create();
+        updatePrompt.setCanceledOnTouchOutside(false);
+        updatePrompt.setOnKeyListener((dialog, key, event) -> {
+            if (key != android.view.KeyEvent.KEYCODE_BACK) return false;
+            if (!settings.tabletMode() && event.getAction() == android.view.KeyEvent.ACTION_UP) moveTaskToBack(true);
+            return true;
+        });
+        updatePrompt.show();
+        Button update = updatePrompt.getButton(AlertDialog.BUTTON_POSITIVE);
+        update.setOnClickListener(v -> installRequiredUpdate(update));
+    }
 
+    private void installRequiredUpdate(Button button) {
+        if (installingUpdate || requiredUpdate == null) return;
+        installingUpdate = true;
+        button.setEnabled(false);
+        updatePrompt.setMessage("Güncelleme indiriliyor…");
+        Updates.Release release = requiredUpdate;
+        boolean managed = settings.tabletMode() && TabletPolicy.managed(this);
+        jobs.execute(() -> {
+            try {
+                java.io.File apk = updates.download(release);
+                if (managed) updates.installManaged(apk);
+                handler.post(() -> {
+                    installingUpdate = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    button.setEnabled(true);
+                    if (managed) updatePrompt.setMessage("Yükleme Android’e gönderildi. Gerekirse yeniden deneyin.");
+                    else {
+                        updatePrompt.setMessage("Android’in yükleme adımını tamamlayın.");
+                        updates.offerInstall(apk);
+                    }
+                });
+            } catch (Exception error) {
+                handler.post(() -> {
+                    installingUpdate = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    updatePrompt.setMessage(errorText(error));
+                    button.setEnabled(true);
+                });
+            }
+        });
+    }
     private void employees() {
         screen("employees", "Personel Listesi", this::home, false);
         String bearer = token;
@@ -844,68 +1082,83 @@ public final class MainActivity extends Activity {
                 date.getYear(), date.getMonthValue() - 1, date.getDayOfMonth()).show());
         String path = "/v1/report?date=" + date + (employee == null ? "" : "&employeeId=" + employee);
         String bearer = token;
-        task("Rapor yükleniyor…", () -> api.object("GET", path, null, bearer), report -> {
-            heading(report.optString("fullName"));
-            JSONArray periods = report.getJSONArray("periods");
-            for (int i = 0; i < periods.length(); i++) {
-                JSONObject period = periods.getJSONObject(i);
-                String label = period.optString("kind").equals("day") ? "Günlük" :
-                    (period.optString("kind").equals("week") ? "Haftalık" : "Aylık");
-                card(label + " · Net " + hours(period.optLong("netSeconds")),
-                    period.optString("start") + " – " + period.optString("end") +
-                    "\nBrüt " + hours(period.optLong("grossSeconds")) + " · Mola " + hours(period.optLong("breakSeconds")) +
-                    (period.optInt("openShifts") > 0 ? " · " + period.optInt("openShifts") + " açık mesai" : ""));
+        task("Rapor yükleniyor…", () -> {
+            try { return api.object("GET", path, null, bearer); }
+            catch (java.io.IOException error) {
+                if (employee == null) return null;
+                throw error;
             }
-            heading("Giriş, Çıkış ve Mola");
-            JSONArray shifts = report.getJSONArray("shifts");
-            if (shifts.length() == 0) note("Seçilen dönemlerde mesai kaydı yok.");
-            for (int i = 0; i < shifts.length(); i++) {
-                JSONObject shift = shifts.getJSONObject(i);
-                JSONArray breaks = shift.getJSONArray("breaks");
-                StringBuilder detail = new StringBuilder("Giriş: ").append(when(shift, "startUtc"))
-                    .append("\nÇıkış: ").append(shift.isNull("endUtc") ? "Henüz çıkış yapılmadı" : when(shift, "endUtc"));
-                long pauses = 0;
-                for (int j = 0; j < breaks.length(); j++) {
-                    JSONObject b = breaks.getJSONObject(j);
-                    long used = elapsedSeconds(b, "startUtc", "endUtc");
-                    pauses += used;
-                    detail.append("\n\n").append(j + 1).append(". mola · ").append(hours(used))
-                        .append("\nBaşlangıç: ").append(when(b, "startUtc"))
-                        .append("\nBitiş: ").append(b.isNull("endUtc") ? "Devam ediyor" : when(b, "endUtc"));
-                }
-                long gross = elapsedSeconds(shift, "startUtc", "endUtc");
-                if (breaks.length() == 0) detail.append("\nMola kaydı yok");
-                detail.append("\n\nToplam mola: ").append(hours(pauses))
-                    .append("\nBrüt mesai: ").append(hours(gross))
-                    .append("\nNet çalışma: ").append(hours(Math.max(0, gross - pauses)));
-                card(shift.isNull("endUtc") ? "Devam eden mesai" : "Tamamlanan mesai", detail.toString());
-            }
-
-            heading("İzinler");
-            note("Yıllık izin bakiyesi " + report.optString("annualLeaveBalance", "0") + " gün");
-            if (employee != null && admin) {
-                button("İzin Kaydı Oluştur", false, () -> createLeave(employee, date));
-                button("Yıllık İzin Hakkı Ekle", false, () -> grantLeave(employee, date));
-            }
-            JSONArray leave = report.getJSONArray("leave");
-            if (leave.length() == 0) note("Seçilen dönemlerde izin kaydı yok.");
-            for (int i = 0; i < leave.length(); i++) {
-                JSONObject day = leave.getJSONObject(i);
-                String state = day.optString("status");
-                String label = state.equals("ONAYLI") ? "Onaylı" : state.equals("IPTAL") ? "İptal" : "Onay bekliyor";
-                card((day.optString("type").equals("YILLIK") ? "Yıllık izin" : "Günlük izin") + " · " + label,
-                    day.optString("startDate") + " – " + day.optString("endDate") + " · " + day.optString("days") + " gün" +
-                    (day.optBoolean("deductsAnnual") ? "\nYıllık izin bakiyesinden düşülür." : ""));
-                if (employee != null && admin) {
-                    long id = day.getLong("id");
-                    if (state.equals("BEKLIYOR")) button("İzni Onayla", false, () -> updateLeave(employee, date, id, false));
-                    if (!state.equals("IPTAL")) button("İzni İptal Et", false, () ->
-                        new AlertDialog.Builder(this).setTitle("İzin iptal edilsin mi?")
-                            .setNegativeButton("Vazgeç", null)
-                            .setPositiveButton("İptal Et", (d, w) -> updateLeave(employee, date, id, true)).show());
-                }
+        }, result -> {
+            if (result == null) {
+                if (!showOfflineReport()) message("Çevrimdışı açılabilecek bir rapor bulunmuyor.", true);
+            } else {
+                if (employee == null) rememberReport(result, date);
+                renderReport(employee, date, result, Instant.now());
             }
         }, true);
+    }
+
+    private void renderReport(Integer employee, LocalDate date, JSONObject report, Instant asOf) throws Exception {
+        heading(report.optString("fullName"));
+        JSONArray periods = report.getJSONArray("periods");
+        for (int i = 0; i < periods.length(); i++) {
+            JSONObject period = periods.getJSONObject(i);
+            String label = period.optString("kind").equals("day") ? "Günlük" :
+                (period.optString("kind").equals("week") ? "Haftalık" : "Aylık");
+            card(label + " · Net " + hours(period.optLong("netSeconds")),
+                period.optString("start") + " – " + period.optString("end") +
+                "\nBrüt " + hours(period.optLong("grossSeconds")) + " · Mola " + hours(period.optLong("breakSeconds")) +
+                (period.optInt("openShifts") > 0 ? " · " + period.optInt("openShifts") + " açık mesai" : ""));
+        }
+        heading("Giriş, Çıkış ve Mola");
+        JSONArray shifts = report.getJSONArray("shifts");
+        if (shifts.length() == 0) note("Seçilen dönemlerde mesai kaydı yok.");
+        for (int i = 0; i < shifts.length(); i++) {
+            JSONObject shift = shifts.getJSONObject(i);
+            JSONArray breaks = shift.getJSONArray("breaks");
+            StringBuilder detail = new StringBuilder("Giriş: ").append(when(shift, "startUtc"))
+                .append("\nÇıkış: ").append(shift.isNull("endUtc") ? "Henüz çıkış yapılmadı" : when(shift, "endUtc"));
+            long pauses = 0;
+            for (int j = 0; j < breaks.length(); j++) {
+                JSONObject b = breaks.getJSONObject(j);
+                long used = elapsedSeconds(b, "startUtc", "endUtc", asOf);
+                pauses += used;
+                detail.append("\n\n").append(j + 1).append(". mola · ").append(hours(used))
+                    .append("\nBaşlangıç: ").append(when(b, "startUtc"))
+                    .append("\nBitiş: ").append(b.isNull("endUtc") ? "Devam ediyor" : when(b, "endUtc"));
+            }
+            long gross = elapsedSeconds(shift, "startUtc", "endUtc", asOf);
+            if (breaks.length() == 0) detail.append("\nMola kaydı yok");
+            detail.append("\n\nToplam mola: ").append(hours(pauses))
+                .append("\nBrüt mesai: ").append(hours(gross))
+                .append("\nNet çalışma: ").append(hours(Math.max(0, gross - pauses)));
+            card(shift.isNull("endUtc") ? "Devam eden mesai" : "Tamamlanan mesai", detail.toString());
+        }
+
+        heading("İzinler");
+        note("Yıllık izin bakiyesi " + report.optString("annualLeaveBalance", "0") + " gün");
+        if (employee != null && admin) {
+            button("İzin Kaydı Oluştur", false, () -> createLeave(employee, date));
+            button("Yıllık İzin Hakkı Ekle", false, () -> grantLeave(employee, date));
+        }
+        JSONArray leave = report.getJSONArray("leave");
+        if (leave.length() == 0) note("Seçilen dönemlerde izin kaydı yok.");
+        for (int i = 0; i < leave.length(); i++) {
+            JSONObject day = leave.getJSONObject(i);
+            String state = day.optString("status");
+            String label = state.equals("ONAYLI") ? "Onaylı" : state.equals("IPTAL") ? "İptal" : "Onay bekliyor";
+            card((day.optString("type").equals("YILLIK") ? "Yıllık izin" : "Günlük izin") + " · " + label,
+                day.optString("startDate") + " – " + day.optString("endDate") + " · " + day.optString("days") + " gün" +
+                (day.optBoolean("deductsAnnual") ? "\nYıllık izin bakiyesinden düşülür." : ""));
+            if (employee != null && admin) {
+                long id = day.getLong("id");
+                if (state.equals("BEKLIYOR")) button("İzni Onayla", false, () -> updateLeave(employee, date, id, false));
+                if (!state.equals("IPTAL")) button("İzni İptal Et", false, () ->
+                    new AlertDialog.Builder(this).setTitle("İzin iptal edilsin mi?")
+                        .setNegativeButton("Vazgeç", null)
+                        .setPositiveButton("İptal Et", (d, w) -> updateLeave(employee, date, id, true)).show());
+            }
+        }
     }
 
     private void card(String title, String details) {
@@ -929,10 +1182,10 @@ public final class MainActivity extends Activity {
         catch (Exception ignored) { return datetime; }
     }
 
-    private static long elapsedSeconds(JSONObject row, String from, String to) {
+    private static long elapsedSeconds(JSONObject row, String from, String to, Instant asOf) {
         try {
             Instant start = Instant.parse(row.getString(from));
-            Instant end = row.isNull(to) ? Instant.now() : Instant.parse(row.getString(to));
+            Instant end = row.isNull(to) ? asOf : Instant.parse(row.getString(to));
             return Math.max(0, java.time.Duration.between(start, end).getSeconds());
         } catch (Exception ignored) { return 0; }
     }

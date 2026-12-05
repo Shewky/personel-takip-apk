@@ -14,13 +14,13 @@ Yerelde JDK 17, Android SDK 35 ve Gradle 8.11.1 ile çalıştırılabilir.
 
 1. Windows HTA içinde **Ayarlar → Cihaz Bağla** düğmesine basın ve doğru ağ adresini seçin. Telefon veya tablet aynı yerel ağdayken Android uygulamasında **Kurulum QR Kodunu Okut** düğmesine basın. Uygulama API adresini kaydeder ve Windows PC üzerinden aldığı HTTPS sertifikasını QR kodundaki SHA-256 parmak izi ile doğrular. Aynı sertifikayla adres değişirse önceden kayıtlı tablet anahtarı korunur. Sertifika değişirse cihazın tablet anahtarını tekrar girin.
 2. Yönetici, kurulum ilk kez yapıldıysa `admin / admin` ile giriş yapar ve geçici parolayı değiştirir. **Personel Oluştur** ekranından personel hesabı açar. Personel de ilk girişte parolasını değiştirir.
-3. Yönetici **Tablet Eşleştir** ekranından cihaz anahtarı alır. Tablet ayarına anahtarı girip **Açılışta tablet okutucuya geç** seçeneğini açın.
+3. Yönetici **Tablet Eşleştir** ekranından cihaz anahtarını ve QR kodunu alır. Tablette **Ayarlar** simgesini açıp yönetici hesabıyla doğrulanır. **Tablet Anahtarı QR Kodunu Okut** düğmesine basar ve anahtar QR kodunu ön kamerayla okutur. Tablet okutucu modu otomatik açılır.
 4. Personel telefonundan giriş, çıkış veya mola işlemini seçer. Ekrandaki kod süre doldukça yenilenir. Tablet ön kamerayla, HTA ise USB okuyucuyla aynı kod biçimini okuyabilir. QR kodu bir kez kullanılabilir.
 5. **Çalışma ve İzin** ekranında tarih seçerek günlük, haftalık ve aylık süreler, mesai, molalar ve izinler görüntülenir. Yönetici bir personel seçerek izin kaydı açabilir, onaylayabilir veya iptal edebilir.
 
 ## GitHub Releases
 
-**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.3, sürüm kodu 1004. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.4 ve 1005).
+**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.5, sürüm kodu 1006. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.6 ve 1007).
 
 İlk çalıştırmada Actions, Android/personel-ci-test-signing.p12 dosyasını varsayılan dala kaydeder. Sonraki derlemelerde aynı test imzası kullanılır. Açık depodaki anahtar yalnızca test içindir. Üretim dağıtımı için özel bir anahtar kullanın.
 
@@ -37,3 +37,19 @@ GitHub Actions üzerinden Android APK ve yeni Personel API paketini derleyin. Me
 Safari, API adresiyle eşleşen ve cihazın güvendiği bir HTTPS sertifikası ister. Kurulu özel sertifikanız iOS üzerinde uygun bir güven profiliyle yüklenmiş olmalı ve tam güven açık olmalıdır. Kurumun geçerli HTTPS sertifikası ve sunucu adı varsa bu adres de kullanılabilir. Kamera okutması sırasında Safari kamera izni ister. Windows üzerindeki ana bilgisayarın genel sertifika dosyası C:\Program Files\PersonelTakip\PersonelApi.cer konumundadır. Özel anahtarı personele dağıtmayın.
 
 Panelde personel girişi, parola değiştirme, mesai/mola QR işlemleri, kamera veya barkod okuyucuyla QR okutma, çalışma ve izin kayıtları ile yönetim ekranları bulunur. Kamera okutucusu için yönetimden alınan cihaz eşleştirme anahtarı gerekir.
+
+## İşletme tableti ve Android 0.1.5
+
+- Tablet anahtarını okutan Android cihaz doğrudan okuyucu moduna geçer. Sağ üst ayarlar simgesi için API üzerinden yönetici doğrulaması gerekir. Yönetici ayarlardaki tablet modunu kapatıp kaydederek normal ekrana dönebilir.
+- Tam ekran kilidi ve yeniden açılışta otomatik okuyucu için işletmeye ayrılmış tableti bir kez Android Cihaz Sahibi (Device Owner) olarak hazırlayın. Tablet başka bir kuruluş tarafından yönetiliyorsa önce mevcut yönetim durumunu kontrol edin. Android’in birincil kullanıcısında hesap veya mevcut cihaz sahibi varsa komut reddedilebilir. Cihazı sıfırlamak veri siler ve bu paket otomatik sıfırlama yapmaz.
+- Google Android SDK Platform Tools ve bir USB bağlantısıyla yalnızca bu tableti bağlayın. USB hata ayıklamayı açın, bilgisayar için yetki verin ve APK’yı yükleyin. Ardından tablet seri numarasını doğrulayıp komutu çalıştırın.
+
+~~~sh
+adb devices -l
+adb -s TABLET_SERI_NUMARASI shell dpm set-device-owner tr.interfon.personeltakip/.TabletPolicy
+~~~
+
+- Başarıdan sonra uygulamayı tablette açın ve gerekirse cihaz anahtarıyla eşleştirin. Uygulama kendisini ana ekran ve kilitli uygulama olarak kaydeder. Bir defa yeniden başlatıp okutucunun otomatik açıldığını, Ana ekran ve Son kullanılanlar tuşlarının okutucudan çıkarmadığını kontrol edin. Ekran kilidi olan cihazlarda Android ilk açılışta kilit açılmasını isteyebilir. Pil tamamen bittiyse cihazın yeniden güç alıp Android’i başlatması gerekir.
+- Yönetilen işletme tabletinde dağıtım için yalnızca işletmenin kontrol ettiği özel APK imza anahtarını kullanın. Açık test anahtarıyla imzalanmış mevcut kurulumla farklı bir imza arasında yerinde APK güncellemesi yapılamaz.
+- Yeni Android sürümü görüldüğünde devam etmek için güncellenmesi gerekir. Son görülen zorunlu sürüm çevrimdışı da geçerlidir. İnternete erişilmeyen ve henüz zorunlu güncelleme görülmeyen bir açılışta son eşitlenen kayıtlar görüntülenebilir. Yönetilen tablet kurulumunu Android paket yükleyicisi arka planda tamamlar.
+- Personelin son mesai özeti ve son alınan kendi raporu cihazda şifreli saklanır. Çevrimdışı görünümün tarihi ekranda belirtilir. Uygulama yeniden açılışta oturum ekranına dönmüşse **Son Kayıtlarımı Çevrimdışı Aç** seçeneği telefonun ekran kilidini kullanır. Bu seçenek için personele ait kayıtların önce eşitlenmiş olması gerekir. **Oturumu Kapat** bu kopyayı siler.
