@@ -27,12 +27,10 @@ import javax.net.ssl.HttpsURLConnection;
 final class Updates {
     static final int INSTALL_PERMISSION = 122;
     private final Activity activity;
-    private final LocalSettings settings;
     private File pendingInstall;
 
-    Updates(Activity activity, LocalSettings settings) {
+    Updates(Activity activity) {
         this.activity = activity;
-        this.settings = settings;
     }
 
     static final class Release {
@@ -46,9 +44,9 @@ final class Updates {
     }
 
     Release find() throws Exception {
-        String repo = settings.repository();
+        String repo = BuildConfig.UPDATE_REPOSITORY;
         if (repo.isEmpty() || !repo.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))
-            throw new IOException("Ayarlar bölümünde GitHub deposunu kullanıcı/depo biçiminde kaydedin.");
+            throw new IOException("Bu APK için güncelleme deposu derlemede belirtilmemiş.");
 
         JSONArray releases = new JSONArray(get("https://api.github.com/repos/" + repo + "/releases?per_page=30", 3 * 1024 * 1024));
         JSONObject newest = newestAndroidRelease(releases);

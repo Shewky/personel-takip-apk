@@ -1,7 +1,7 @@
 plugins { id 'com.android.application' }
 
 def releaseStore = System.getenv('ANDROID_KEYSTORE_PATH')
-def repository = providers.gradleProperty('updateRepository').orElse('').get()
+def repository = providers.gradleProperty('updateRepository').orElse('Shewky/personel-takip-apk').get()
 if (repository && !(repository ==~ /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/)) {
     throw new GradleException('Geçersiz GitHub depo adı')
 }
@@ -14,8 +14,8 @@ android {
         applicationId 'tr.interfon.personeltakip'
         minSdk 26
         targetSdk 35
-        versionCode providers.gradleProperty('appCode').orElse('1007').get().toInteger()
-        versionName providers.gradleProperty('appVersion').orElse('0.1.6').get()
+        versionCode providers.gradleProperty('appCode').orElse('1008').get().toInteger()
+        versionName providers.gradleProperty('appVersion').orElse('0.1.7').get()
         buildConfigField 'String', 'UPDATE_REPOSITORY', '"' + repository + '"'
     }
 

@@ -26,7 +26,6 @@ final class LocalSettings {
     }
 
     String endpoint() { return prefs.getString("api", DEFAULT_API); }
-    String repository() { return prefs.getString("repo", BuildConfig.UPDATE_REPOSITORY); }
     boolean tabletMode() { return prefs.getBoolean("tablet", false); }
     void enableTablet() { prefs.edit().putBoolean("tablet", true).apply(); }
 
@@ -44,9 +43,12 @@ final class LocalSettings {
     Updates.Release requiredUpdate() {
         try {
             org.json.JSONObject saved = new org.json.JSONObject(prefs.getString("requiredUpdate", ""));
+            String url = saved.getString("url");
+            String releaseBase = "https://github.com/" + BuildConfig.UPDATE_REPOSITORY + "/releases/download/";
+            if (!url.regionMatches(true, 0, releaseBase, 0, releaseBase.length())) return null;
             int code = saved.getInt("code");
             return code > BuildConfig.VERSION_CODE ? new Updates.Release(code, saved.getString("version"),
-                saved.getString("url"), saved.getString("sha")) : null;
+                url, saved.getString("sha")) : null;
         } catch (org.json.JSONException invalid) { return null; }
     }
 
@@ -56,18 +58,15 @@ final class LocalSettings {
         prefs.edit().putString("requiredUpdate", saved.toString()).commit();
     }
 
-    void save(String endpoint, String repo, boolean tabletMode) throws Exception {
+    void save(String endpoint, boolean tabletMode) throws Exception {
         URI uri = new URI(endpoint.trim());
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null ||
             (uri.getPath() != null && !uri.getPath().isEmpty() && !uri.getPath().equals("/")) ||
             uri.getQuery() != null || uri.getFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535) {
             throw new IllegalArgumentException("HTTPS adresi girin. Örnek " + DEFAULT_API);
         }
-        repo = repo.trim();
-        if (!repo.isEmpty() && !repo.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))
-            throw new IllegalArgumentException("GitHub deposunu kullanıcı/depo biçiminde girin.");
         prefs.edit().putString("api", uri.getScheme() + "://" + uri.getRawAuthority())
-            .putString("repo", repo).putBoolean("tablet", tabletMode).apply();
+            .remove("repo").putBoolean("tablet", tabletMode).apply();
     }
 
     boolean hasCertificate() { return !prefs.getString("certificate", "").isEmpty(); }
