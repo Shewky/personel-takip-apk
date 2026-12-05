@@ -4,8 +4,7 @@ on:
   push:
     branches: [main, master]
     paths:
-      - 'Android/**/build.gradle'
-      - 'Android/**/build.gradle.kts'
+      - 'Android/**'
       - '.github/workflows/personel-android.yml'
 permissions:
   contents: write
@@ -47,6 +46,7 @@ jobs:
           tag="android-v$version"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::notice::$tag zaten yayımlanmış. Yeni APK için Gradle sürümünü artırın."
+            printf '### %s zaten yayımlandı\nBu çalışmada yeni APK üretilmedi. Yeni sürüm için Android/app/build.gradle içindeki versionName ve versionCode değerlerini artırın.\n' "$tag" >> "$GITHUB_STEP_SUMMARY"
             printf 'publish=false\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
