@@ -1053,8 +1053,17 @@ public final class MainActivity extends Activity {
                 JSONObject row = rows.getJSONObject(i);
                 int id = row.getInt("id");
                 String name = row.optString("fullName");
-                button(name + " · " + row.optString("employeeNumber"), false,
-                    () -> report(id, LocalDate.now(TURKEY)));
+                String role = row.optString("role", "");
+                String permission = "ADMIN".equals(role) ? "Yönetici" : "PERSONEL".equals(role) ? "Personel" : "Hesap yok";
+                int pending = row.optInt("pendingLeaveCount"), annual = row.optInt("pendingAnnualLeaveCount");
+                String details = "Personel no " + row.optString("employeeNumber") + " · " + permission;
+                if (pending > 0) details += "\nİzin onayı bekliyor · " + pending + " talep"
+                    + (annual > 0 ? " · " + annual + " yıllık izin" : "");
+                card(name, details);
+                button("Çalışma ve İzin Raporu", false, () -> report(id, LocalDate.now(TURKEY)));
+                String pendingDate = row.optString("firstPendingLeaveDate", "");
+                if (pending > 0 && !pendingDate.isEmpty()) button("Bekleyen İzne Git", false,
+                    () -> report(id, LocalDate.parse(pendingDate)));
             }
         }, true);
     }
@@ -1389,8 +1398,8 @@ public final class MainActivity extends Activity {
     private void createLeave(Integer employee, LocalDate date) {
         boolean manager = employee != null;
         screen("newLeave", manager ? "İzin Kaydı" : "İzin Talebi", () -> report(employee, date), false);
-        EditText first = field("Başlangıç (Gün.Ay.Yıl)", DATE_LABEL.format(date), TEXT);
-        EditText last = field("Bitiş (Gün.Ay.Yıl)", DATE_LABEL.format(date), TEXT);
+        EditText first = leaveDateField("Başlangıç", date);
+        EditText last = leaveDateField("Bitiş", date);
         TextView length = text("Toplam 1 takvim günü", 15, INK, true);
         length.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(length, 2, 10);
@@ -1430,6 +1439,18 @@ public final class MainActivity extends Activity {
                 message("Tarihi Gün.Ay.Yıl biçiminde girin. Örnek 06.12.2026.", true);
             } catch (Exception error) { message(errorText(error), true); }
         });
+    }
+
+    private EditText leaveDateField(String label, LocalDate fallback) {
+        EditText input = field(label + " (Gün.Ay.Yıl)", DATE_LABEL.format(fallback), TEXT);
+        button(label + " Takvimini Aç", false, () -> {
+            LocalDate chosen = fallback;
+            try { chosen = parseLeaveDate(input); } catch (java.time.format.DateTimeParseException ignored) {}
+            new DatePickerDialog(this, (picker, year, month, day) ->
+                input.setText(DATE_LABEL.format(LocalDate.of(year, month + 1, day))),
+                chosen.getYear(), chosen.getMonthValue() - 1, chosen.getDayOfMonth()).show();
+        });
+        return input;
     }
 
     private static LocalDate parseLeaveDate(EditText input) {
@@ -1476,6 +1497,17 @@ public final class MainActivity extends Activity {
         card("Aylık Ekip Özeti", worked + " / " + people.length() + " çalışan mesai yaptı"
             + "\nNet çalışma " + hours(teamNet) + " · Mola " + hours(teamBreak) + "\nAçık mesai " + open);
         note("Yeşil: net çalışma · Turuncu: mola. Sürelere tamamlanan mesailer dahildir.");
+        renderPie("Aylık Toplam Net Çalışma Payı", people, "netSeconds", "En çok net çalışan");
+        if (days.length() > 0) {
+            LocalDate first = LocalDate.parse(report.getString("start"));
+            LocalDate last = LocalDate.parse(report.getString("end"));
+            LocalDate today = LocalDate.now(TURKEY);
+            LocalDate selected = today.isBefore(first) || today.isAfter(last) ? first : today;
+            LinearLayout dailyPies = new LinearLayout(this);
+            dailyPies.setOrientation(LinearLayout.VERTICAL);
+            add(dailyPies, 0, 12);
+            renderDailyPies(dailyPies, days, first, last, selected);
+        }
         heading("Çalışana Göre Çalışma ve Mola");
         for (int index = 0; index < people.length(); index++) {
             JSONObject person = people.getJSONObject(index);
@@ -1490,6 +1522,85 @@ public final class MainActivity extends Activity {
             chartRow(DATE_LABEL.format(LocalDate.parse(day.getString("date"))), day.optInt("employees") + " çalışan",
                 day.optLong("netSeconds"), day.optLong("breakSeconds"), maxDaily);
         }
+    }
+
+    private void renderDailyPies(LinearLayout container, JSONArray days, LocalDate first, LocalDate last, LocalDate selected) {
+        container.removeAllViews();
+        LinearLayout previous = page;
+        page = container;
+        try {
+            heading("Günlük Dağılım");
+            button("Grafik Günü · " + DATE_LABEL.format(selected), false, () -> {
+                DatePickerDialog picker = new DatePickerDialog(this, (view, year, month, day) ->
+                    renderDailyPies(container, days, first, last, LocalDate.of(year, month + 1, day)),
+                    selected.getYear(), selected.getMonthValue() - 1, selected.getDayOfMonth());
+                ZoneId local = ZoneId.systemDefault();
+                picker.getDatePicker().setMinDate(first.atStartOfDay(local).toInstant().toEpochMilli());
+                picker.getDatePicker().setMaxDate(last.atStartOfDay(local).toInstant().toEpochMilli());
+                picker.show();
+            });
+            int offset = (int) java.time.temporal.ChronoUnit.DAYS.between(first, selected);
+            JSONObject day = days.optJSONObject(offset);
+            JSONArray people = day == null ? null : day.optJSONArray("breakdown");
+            renderPie("Günlük Net Çalışma Payı", people, "netSeconds", "En çok net çalışan");
+            renderPie("Günlük Mola Payı", people, "breakSeconds", "En çok mola yapan");
+        } finally { page = previous; }
+    }
+
+    private void renderPie(String title, JSONArray people, String metric, String leaderLabel) {
+        heading(title);
+        java.util.List<JSONObject> slices = new java.util.ArrayList<>();
+        long total = 0;
+        for (int index = 0; people != null && index < people.length(); index++) {
+            JSONObject person = people.optJSONObject(index);
+            long seconds = person.optLong(metric);
+            if (seconds > 0) { slices.add(person); total += seconds; }
+        }
+        if (total == 0) { note("Bu dönem için süre kaydı yok."); return; }
+        slices.sort((left, right) -> Long.compare(right.optLong(metric), left.optLong(metric)));
+        long sum = total;
+        View chart = new View(this) {
+            private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                float radius = Math.max(0, Math.min(getWidth(), getHeight()) / 2f - dp(8));
+                float centerX = getWidth() / 2f, centerY = getHeight() / 2f;
+                float angle = -90f;
+                for (JSONObject person : slices) {
+                    float sweep = (float) (360.0 * person.optLong(metric) / sum);
+                    paint.setColor(sliceColor(person.optInt("id")));
+                    canvas.drawArc(centerX - radius, centerY - radius, centerX + radius, centerY + radius,
+                        angle, sweep, true, paint);
+                    angle += sweep;
+                }
+            }
+        };
+        chart.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        page.addView(chart, new LinearLayout.LayoutParams(-1, dp(196)));
+        JSONObject leader = slices.get(0);
+        int tied = 0;
+        while (tied < slices.size() && slices.get(tied).optLong(metric) == leader.optLong(metric)) tied++;
+        note(leaderLabel + " · " + leader.optString("fullName")
+            + (tied > 1 ? " ve aynı süreye sahip " + (tied - 1) + " çalışan" : "")
+            + " · " + hours(leader.optLong(metric)));
+        for (JSONObject person : slices) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            View color = new View(this);
+            color.setBackground(rounded(sliceColor(person.optInt("id")), 3));
+            LinearLayout.LayoutParams marker = new LinearLayout.LayoutParams(dp(12), dp(12));
+            marker.setMargins(0, 0, dp(8), 0);
+            row.addView(color, marker);
+            long value = person.optLong(metric);
+            String share = String.format(new java.util.Locale("tr", "TR"), "%%%.1f", 100.0 * value / sum);
+            row.addView(text(person.optString("fullName") + " · " + hours(value) + " · " + share, 14, INK, false),
+                new LinearLayout.LayoutParams(0, -2, 1));
+            add(row, 2, 3);
+        }
+    }
+
+    private static int sliceColor(int employee) {
+        return Color.HSVToColor(new float[]{(float) ((employee * 137.508) % 360), .72f, .72f});
     }
 
     private void chartRow(String label, String details, long net, long breaks, long maximum) {
