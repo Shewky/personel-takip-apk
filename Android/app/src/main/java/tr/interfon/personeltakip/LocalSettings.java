@@ -8,7 +8,6 @@ import android.security.keystore.KeyProperties;
 import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.security.KeyStore;
-import java.security.MessageDigest;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
@@ -44,15 +43,11 @@ final class LocalSettings {
             .putString("repo", repo).putBoolean("tablet", tabletMode).apply();
     }
 
+    boolean hasCertificate() { return !prefs.getString("certificate", "").isEmpty(); }
+
     X509Certificate certificate() throws Exception {
         String value = prefs.getString("certificate", "");
         return value.isEmpty() ? null : parse(Base64.decode(value, Base64.NO_WRAP));
-    }
-
-    void certificate(byte[] bytes) throws Exception {
-        X509Certificate cert = parse(bytes);
-        cert.checkValidity();
-        prefs.edit().putString("certificate", Base64.encodeToString(cert.getEncoded(), Base64.NO_WRAP)).apply();
     }
 
     boolean enroll(String endpoint, X509Certificate certificate) throws Exception {
@@ -64,18 +59,6 @@ final class LocalSettings {
         if (removeDevice) editor.remove("device");
         if (!editor.commit()) throw new IllegalStateException("API bağlantı ayarları kaydedilemedi.");
         return removeDevice;
-    }
-
-    String fingerprint() throws Exception {
-        X509Certificate cert = certificate();
-        if (cert == null) return "Sertifika seçilmedi";
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
-        StringBuilder hex = new StringBuilder();
-        for (byte b : digest) {
-            if (hex.length() > 0) hex.append(':');
-            hex.append(Character.forDigit((b & 255) >>> 4, 16)).append(Character.forDigit(b & 15, 16));
-        }
-        return hex.toString();
     }
 
     private static X509Certificate parse(byte[] bytes) throws Exception {

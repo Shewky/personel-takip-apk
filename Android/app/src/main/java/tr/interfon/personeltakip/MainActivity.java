@@ -38,7 +38,6 @@ import com.journeyapps.barcodescanner.ScanOptions;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.InputStream;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -48,7 +47,6 @@ import java.util.concurrent.Executors;
 import javax.net.ssl.SSLException;
 
 public final class MainActivity extends Activity {
-    private static final int PICK_CERTIFICATE = 120;
     private static final int SCAN_QR = 121;
     private static final int SCAN_ENROLLMENT = 123;
     private static final int BG = Color.rgb(242,246,244);
@@ -290,7 +288,7 @@ public final class MainActivity extends Activity {
 
     private String errorText(Exception error) {
         if (error instanceof SSLException || error instanceof java.security.cert.CertificateException)
-            return "HTTPS doğrulanamadı. Ayarlardan API adresini ve PersonelApi.cer dosyasını kontrol edin.";
+            return "HTTPS doğrulanamadı. HTA içinde Ayarlar → Cihaz Bağla menüsünden güncel kurulum QR kodunu okutun.";
         if (error instanceof java.net.SocketTimeoutException || error instanceof java.net.ConnectException ||
             error instanceof java.net.UnknownHostException)
             return "API’ye ulaşılamadı. Tablet veya telefonun işletme ağına bağlı olduğunu kontrol edin.";
@@ -299,6 +297,7 @@ public final class MainActivity extends Activity {
 
     private void login() {
         screen("login", "Personel Takip", null, true);
+        if (!settings.hasCertificate()) note("İlk kurulumda HTA içindeki Cihaz Bağla QR kodunu okutun.");
         heading("Hesabınıza giriş yapın");
         EditText user = field("Kullanıcı adı", "", TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         EditText pass = field("Parola", "", PASS);
@@ -433,28 +432,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == PICK_CERTIFICATE && result == RESULT_OK && data != null && data.getData() != null) {
-            android.net.Uri uri = data.getData();
-            task("Sertifika okunuyor…", () -> {
-                try (InputStream input = getContentResolver().openInputStream(uri)) {
-                    if (input == null) throw new java.io.IOException("Sertifika açılamadı.");
-                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-                    byte[] chunk = new byte[4096];
-                    int size;
-                    while ((size = input.read(chunk)) != -1) {
-                        if (buffer.size() + size > 32768) throw new java.io.IOException("Sertifika dosyası çok büyük.");
-                        buffer.write(chunk, 0, size);
-                    }
-                    byte[] bytes = buffer.toByteArray();
-                    settings.certificate(bytes);
-                    return true;
-                }
-            }, ignored -> {
-                token = ""; admin = false; mustChange = false;
-                configuration();
-                message("API sertifikası kaydedildi.", false);
-            }, false);
-        } else if (request == SCAN_ENROLLMENT && result == RESULT_OK && data != null) {
+        if (request == SCAN_ENROLLMENT && result == RESULT_OK && data != null) {
             ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
             if (scan != null && scan.getContents() != null) enrollFromQr(scan.getContents());
         } else if (request == SCAN_QR && result == RESULT_OK) {
@@ -553,6 +531,10 @@ public final class MainActivity extends Activity {
     private void configuration() {
         screen("settings", "Ayarlar", this::startScreen, false);
         note("Kurulu uygulama sürümü " + BuildConfig.VERSION_NAME);
+        heading("API bağlantısı");
+        note(settings.hasCertificate() ? "Sertifika kayıtlı. Bağlantıyı yenilemek için HTA kurulum QR kodunu okutun." :
+            "İlk kurulum için HTA içinde Ayarlar → Cihaz Bağla menüsünü açıp QR kodunu okutun.");
+        button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
         EditText endpoint = field("Yerel API adresi", settings.endpoint(), TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         EditText repo = field("Güncelleme için GitHub deposu", settings.repository(), TEXT);
         CheckBox tabletMode = new CheckBox(this);
@@ -577,15 +559,6 @@ public final class MainActivity extends Activity {
                 message("Ayarlar kaydedildi.", false);
             } catch (Exception error) { message(errorText(error), true); }
         });
-        button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
-        button("API Sertifikası Seç (.cer)", false, () -> {
-            Intent choose = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            choose.addCategory(Intent.CATEGORY_OPENABLE);
-            choose.setType("*/*");
-            startActivityForResult(choose, PICK_CERTIFICATE);
-        });
-        try { note(settings.certificate() == null ? "API sertifikası seçilmedi." : "Sertifika SHA-256\n" + settings.fingerprint()); }
-        catch (Exception ignored) { note("API sertifikasını yeniden seçin."); }
         button("Güncellemeyi Kontrol Et", false, () -> checkUpdates(true));
     }
 
