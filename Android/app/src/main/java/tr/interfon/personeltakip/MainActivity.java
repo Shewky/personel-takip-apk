@@ -50,6 +50,8 @@ import javax.net.ssl.SSLException;
 public final class MainActivity extends Activity {
     private static final int SCAN_QR = 121;
     private static final int SCAN_ENROLLMENT = 123;
+    private static final int SCAN_TABLET_KEY = 124;
+    private static final String TABLET_KEY_PREFIX = "PTDEV1:";
     private static final int BG = Color.rgb(242,246,244);
     private static final int INK = Color.rgb(22,47,41);
     private static final int GREEN = Color.rgb(20,104,93);
@@ -490,15 +492,7 @@ public final class MainActivity extends Activity {
         button("GİRİŞ-ÇIKIŞ OKUT", true, () -> {
             try {
                 if (settings.tabletKey().isEmpty()) { message("Ayarlardan tablet anahtarını girin.", true); return; }
-                int cameraId = frontCameraId();
-                if (cameraId < 0) { message("Tablette ön kamera bulunamadı.", true); return; }
-                ScanOptions options = new ScanOptions();
-                options.setDesiredBarcodeFormats(ScanOptions.QR_CODE);
-                options.setPrompt("Personel QR kodunu okutun");
-                options.setCameraId(cameraId);
-                options.setBeepEnabled(false);
-                options.setCaptureActivity(TabletCaptureActivity.class);
-                startActivityForResult(options.createScanIntent(this), SCAN_QR);
+                openFrontQr(SCAN_QR, "Personel QR kodunu okutun");
             } catch (Exception error) { message(errorText(error), true); }
         });
     }
@@ -542,6 +536,42 @@ public final class MainActivity extends Activity {
         }, false);
     }
 
+    private void openFrontQr(int request, String prompt) {
+        if (busy) { message("Önceki işlem tamamlanıyor.", false); return; }
+        try {
+            int cameraId = frontCameraId();
+            if (cameraId < 0) { message("Tablette ön kamera bulunamadı.", true); return; }
+            ScanOptions options = new ScanOptions();
+            options.setDesiredBarcodeFormats(ScanOptions.QR_CODE);
+            options.setPrompt(prompt);
+            options.setCameraId(cameraId);
+            options.setBeepEnabled(false);
+            options.setCaptureActivity(TabletCaptureActivity.class);
+            startActivityForResult(options.createScanIntent(this), request);
+        } catch (Exception error) { message(errorText(error), true); }
+    }
+
+    private void saveTabletKeyFromQr(String raw) {
+        if (!settings.hasCertificate()) {
+            message("Önce ana bilgisayardaki Kurulum QR Kodunu okutun.", true);
+            return;
+        }
+        if (!raw.startsWith(TABLET_KEY_PREFIX) || !isTabletKey(raw.substring(TABLET_KEY_PREFIX.length()))) {
+            message("Yöneticinin oluşturduğu tablet anahtarı QR kodunu okutun.", true);
+            return;
+        }
+        try {
+            settings.tabletKey(raw.substring(TABLET_KEY_PREFIX.length()));
+            View manualKey = page.findViewWithTag("manualTabletKey");
+            if (manualKey instanceof EditText) ((EditText) manualKey).setText("");
+            message("Tablet anahtarı kaydedildi.", false);
+        } catch (Exception error) { message(errorText(error), true); }
+    }
+
+    private static boolean isTabletKey(String key) {
+        return key.matches("[A-Za-z0-9_-]{43}");
+    }
+
     private static int frontCameraId() {
         Camera.CameraInfo info = new Camera.CameraInfo();
         for (int i = 0; i < Camera.getNumberOfCameras(); i++) {
@@ -556,6 +586,9 @@ public final class MainActivity extends Activity {
         if (request == SCAN_ENROLLMENT && result == RESULT_OK && data != null) {
             ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
             if (scan != null && scan.getContents() != null) enrollFromQr(scan.getContents());
+        } else if (request == SCAN_TABLET_KEY && result == RESULT_OK && data != null) {
+            ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
+            if (scan != null && scan.getContents() != null) saveTabletKeyFromQr(scan.getContents());
         } else if (request == SCAN_QR && result == RESULT_OK) {
             ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
             if (scan != null && scan.getContents() != null) {
@@ -620,19 +653,23 @@ public final class MainActivity extends Activity {
             JSONObject response = api.object("POST", "/v1/qr", ApiClient.json("operation", operation), bearer);
             String code = response.getString("qr");
             long ttl = Math.max(1, Math.min(60, response.optInt("validForSeconds", 60)));
-            BitMatrix matrix = new QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 500, 500);
-            int[] pixels = new int[matrix.getWidth() * matrix.getHeight()];
-            for (int y = 0; y < matrix.getHeight(); y++) {
-                for (int x = 0; x < matrix.getWidth(); x++)
-                    pixels[y * matrix.getWidth() + x] = matrix.get(x, y) ? Color.BLACK : Color.WHITE;
-            }
-            Bitmap image = Bitmap.createBitmap(pixels, matrix.getWidth(), matrix.getHeight(), Bitmap.Config.ARGB_8888);
-            return new QrImage(image, requested + ttl * 1000);
+            return new QrImage(qrBitmap(code), requested + ttl * 1000);
         }, image -> {
             qrExpiry = image.expires;
             qrImage.setImageBitmap(image.bitmap);
             qrTick();
         }, true);
+    }
+
+    private static Bitmap qrBitmap(String code) throws com.google.zxing.WriterException {
+        BitMatrix matrix = new QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 500, 500);
+        int[] pixels = new int[matrix.getWidth() * matrix.getHeight()];
+        for (int y = 0; y < matrix.getHeight(); y++) {
+            for (int x = 0; x < matrix.getWidth(); x++)
+                pixels[y * matrix.getWidth() + x] = matrix.get(x, y) ? Color.BLACK : Color.WHITE;
+        }
+        Bitmap image = Bitmap.createBitmap(pixels, matrix.getWidth(), matrix.getHeight(), Bitmap.Config.ARGB_8888);
+        return image;
     }
 
     private void qrTick() {
@@ -663,13 +700,21 @@ public final class MainActivity extends Activity {
         tabletMode.setText("Açılışta tablet okutucuya geç");
         tabletMode.setChecked(settings.tabletMode());
         add(tabletMode, 6, 8);
+        button("Tablet Anahtarı QR Kodunu Okut", false, () -> {
+            if (!settings.hasCertificate()) {
+                message("Önce ana bilgisayardaki Kurulum QR Kodunu okutun.", true);
+                return;
+            }
+            openFrontQr(SCAN_TABLET_KEY, "Tablet anahtarı QR kodunu ön kameraya gösterin");
+        });
         EditText key = field("Yeni tablet anahtarı", "", PASS);
+        key.setTag("manualTabletKey");
         note("Mevcut tablet anahtarını korumak için kutuyu boş bırakın.");
         button("Ayarları Kaydet", true, () -> {
             try {
                 String previous = settings.endpoint();
                 String device = value(key).trim();
-                if (!device.isEmpty() && !device.matches("[A-Za-z0-9_-]{43}"))
+                if (!device.isEmpty() && !isTabletKey(device))
                     throw new IllegalArgumentException("Tablet anahtarı geçersiz.");
                 settings.save(value(endpoint), value(repo), tabletMode.isChecked());
                 if (!previous.equals(settings.endpoint())) {
@@ -757,21 +802,34 @@ public final class MainActivity extends Activity {
             String deviceName = value(name).trim(), bearer = token;
             task("Tablet kaydediliyor…", () -> api.object("POST", "/v1/admin/devices",
                 ApiClient.json("name", deviceName), bearer), response -> {
-                String key = response.getString("key");
-                new AlertDialog.Builder(this).setTitle("Tablet anahtarı")
-                    .setMessage(key + "\n\nBu anahtarı tablette Ayarlar ekranına girin.")
-                    .setPositiveButton("Kopyala", (dialog, which) -> {
-                        ClipboardManager clip = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                        ClipData item = ClipData.newPlainText("Personel tablet anahtarı", key);
-                        if (Build.VERSION.SDK_INT >= 33) {
-                            android.os.PersistableBundle extras = new android.os.PersistableBundle();
-                            extras.putBoolean(ClipDescriptionCompat.SENSITIVE, true);
-                            item.getDescription().setExtras(extras);
-                        }
-                        clip.setPrimaryClip(item);
-                    }).setNegativeButton("Kapat", null).show();
+                showTabletKey(response.getString("key"));
             }, true);
         });
+    }
+
+    private void showTabletKey(String key) throws com.google.zxing.WriterException {
+        if (!isTabletKey(key)) throw new IllegalArgumentException("API geçerli bir tablet anahtarı döndürmedi.");
+        ImageView qr = new ImageView(this);
+        qr.setImageBitmap(qrBitmap(TABLET_KEY_PREFIX + key));
+        qr.setContentDescription("Tablet anahtarı QR kodu");
+        qr.setAdjustViewBounds(true);
+        qr.setMaxHeight(dp(280));
+        qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Tablet anahtarı")
+            .setMessage("Tablette Ayarlar → Tablet Anahtarı QR Kodunu Okut düğmesine basın ve kodu ön kameraya gösterin.")
+            .setView(qr)
+            .setPositiveButton("Anahtarı Kopyala", (window, which) -> {
+                ClipboardManager clip = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                ClipData item = ClipData.newPlainText("Personel tablet anahtarı", key);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    android.os.PersistableBundle extras = new android.os.PersistableBundle();
+                    extras.putBoolean(ClipDescriptionCompat.SENSITIVE, true);
+                    item.getDescription().setExtras(extras);
+                }
+                clip.setPrimaryClip(item);
+            }).setNegativeButton("Kapat", null).create();
+        if (dialog.getWindow() != null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
     }
 
     private static final class ClipDescriptionCompat {
