@@ -20,7 +20,7 @@ Yerelde JDK 17, Android SDK 35 ve Gradle 8.11.1 ile çalıştırılabilir.
 
 ## GitHub Releases
 
-**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.9, sürüm kodu 1010. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.10 ve 1011).
+**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.10, sürüm kodu 1011. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.11 ve 1012).
 
 İlk çalıştırmada Actions, Android/personel-ci-test-signing.p12 dosyasını varsayılan dala kaydeder. Sonraki derlemelerde aynı test imzası kullanılır. Açık depodaki anahtar yalnızca test içindir. Üretim dağıtımı için özel bir anahtar kullanın.
 
@@ -57,3 +57,5 @@ adb -s TABLET_SERI_NUMARASI shell dpm set-device-owner tr.interfon.personeltakip
 Android 0.1.6 sürümünde yeni yönetici hesabı, okutma yetkileri ve gün içi mesai sırası için güncel API paketini önce yükleyin.
 
 Android 0.1.7 izin talepleri ve performans raporları için güncel API paketini kullanır. Güncelleme deposu GitHub Actions derlemesi sırasında uygulama paketine eklenir.
+
+Android 0.1.10 ile yönetici hesabı oluştururken verilen mesai yetkisi, ilgili yöneticinin kendi giriş, çıkış ve mola QR kodlarını açar. İşletme tabletinde QR okutma tablet anahtarıyla çalışmaya devam eder.
