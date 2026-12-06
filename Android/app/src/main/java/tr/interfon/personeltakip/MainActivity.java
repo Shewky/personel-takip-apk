@@ -92,6 +92,11 @@ public final class MainActivity extends Activity {
     private AlertDialog updatePrompt;
     private static final int OFFLINE_UNLOCK = 125;
     private boolean canManageAdmins;
+    private boolean canCreateAdmins;
+    private int unreadMessages;
+    private TextView messageBadge;
+    private int employeeSort;
+    private static final String[] EMPLOYEE_SORT = {"name", "leave", "duty"};
     private boolean canWork;
     private boolean includeInactive;
     private LinearLayout employeeList;
@@ -212,6 +217,9 @@ public final class MainActivity extends Activity {
         if (back != null) header.addView(small("‹", "Geri", back), new LinearLayout.LayoutParams(dp(44), dp(46)));
         TextView heading = text(title, 24, INK, true);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        messageBadge = null;
+        if (showSettings && !settings.tabletMode() && !token.isEmpty() && !mustChange)
+            addMailboxButton(header);
         if (showSettings) header.addView(small("⚙", "Ayarlar", this::openAdminSettings), new LinearLayout.LayoutParams(dp(48), dp(46)));
         root.addView(header);
         ScrollView scroll = new ScrollView(this);
@@ -389,6 +397,9 @@ public final class MainActivity extends Activity {
                 token = response.getString("token");
                 admin = response.getString("role").equals("ADMIN");
                 canManageAdmins = admin && response.optBoolean("canManageAdmins");
+                canCreateAdmins = admin && response.optBoolean("canCreateAdmins", canManageAdmins);
+                unreadMessages = 0;
+                employeeSort = 0;
                 canWork = response.optBoolean("canWork", !admin);
                 includeInactive = false;
                 sendPresence();
@@ -476,7 +487,11 @@ public final class MainActivity extends Activity {
         heartbeatPending = true;
         String bearer = token;
         jobs.execute(() -> {
-            try { api.object("POST", "/v1/presence", null, bearer); }
+            try {
+                api.object("POST", "/v1/presence", null, bearer);
+                int count = api.object("GET", "/v1/messages/unread", null, bearer).optInt("count");
+                handler.post(() -> { if (bearer.equals(token)) updateMessageBadge(count); });
+            }
             catch (Exception ignored) {}
             finally { handler.post(() -> heartbeatPending = false); }
         });
@@ -1050,6 +1065,15 @@ public final class MainActivity extends Activity {
         CheckBox filter = new CheckBox(this);
         filter.setText("Pasif kullanıcıları gör");
         filter.setChecked(includeInactive);
+        heading("Sırala");
+        android.widget.Spinner sort = choice(new String[]{"İsme göre", "İzni yaklaşanlar", "Göreve göre"});
+        sort.setSelection(employeeSort);
+        sort.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (employeeSort != position) { employeeSort = position; refreshEmployees(); }
+            }
+        });
         add(filter, 0, 6);
         employeeList = new LinearLayout(this);
         employeeList.setOrientation(LinearLayout.VERTICAL);
@@ -1065,7 +1089,7 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(employeeRefresh);
         if (!visible || requiredUpdate != null || !screen.equals("employees") || token.isEmpty()) return;
         int request = ++employeeRequest, pageId = viewId;
-        String bearer = token, path = "/v1/admin/employees?includeInactive=" + includeInactive;
+        String bearer = token, path = "/v1/admin/employees?includeInactive=" + includeInactive + "&sort=" + EMPLOYEE_SORT[employeeSort];
         jobs.execute(() -> {
             try {
                 JSONArray rows = api.array(path, bearer);
@@ -1100,6 +1124,9 @@ public final class MainActivity extends Activity {
                 String username = row.isNull("username") ? "" : row.optString("username");
                 LinearLayout person = card(name + employeeActivity(row), "Personel no " + row.optString("employeeNumber")
                     + " · " + permission + (username.isEmpty() ? "" : " · " + username) + (active ? "" : " · Pasif"));
+                if (!row.isNull("duty")) person.addView(text("Görev · " + row.optString("duty"), 14, INK, false));
+                if (!row.isNull("upcomingLeaveDate")) person.addView(text("Yaklaşan izin · " +
+                    DATE_LABEL.format(LocalDate.parse(row.optString("upcomingLeaveDate"))), 14, MUTED, false));
                 if (row.optInt("pendingLeaveCount") > 0)
                     person.addView(text("İzin onayı bekliyor", 14, 0xFF916000, true), 1);
                 person.addView(text(online ? "● Çevrimiçi" : "● Çevrimdışı", 14, online ? 0xFF19764C : 0xFFAA3037, true));
@@ -1116,6 +1143,17 @@ public final class MainActivity extends Activity {
         actions.add(() -> {
             String pending = row.optString("firstPendingLeaveDate", "");
             report(id, row.isNull("firstPendingLeaveDate") || pending.isEmpty() ? LocalDate.now(TURKEY) : LocalDate.parse(pending));
+        });
+        labels.add("Görevi Düzenle");
+        actions.add(() -> {
+            EditText input = new EditText(this);
+            input.setSingleLine(true);
+            input.setHint("Görev");
+            input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
+            if (!row.isNull("duty")) input.setText(row.optString("duty"));
+            new AlertDialog.Builder(this).setTitle("Görevi Düzenle · " + name).setView(input)
+                .setNegativeButton("Vazgeç", null)
+                .setPositiveButton("Kaydet", (dialog, which) -> manageEmployee(id, "duty", "duty", value(input).trim())).show();
         });
         if ((!"ADMIN".equals(role) || canManageAdmins) && !username.equals("admin")) {
             if (!username.isEmpty()) {
@@ -1179,6 +1217,8 @@ public final class MainActivity extends Activity {
         screen("newEmployee", "Kullanıcı Oluştur", this::home, false);
         EditText number = field("Personel numarası", "", TEXT);
         EditText name = field("Ad soyad", "", TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        EditText duty = field("Görev", "", TEXT);
+        duty.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
         EditText date = field("İşe giriş tarihi (YYYY-MM-DD)", LocalDate.now(TURKEY).toString(), TEXT);
         EditText username = field("Kullanıcı adı", "", TEXT);
         EditText temporary = field("Geçici parola", "", PASS);
@@ -1187,7 +1227,7 @@ public final class MainActivity extends Activity {
         CheckBox personalAttendance = new CheckBox(this);
         personalAttendance.setText("Kendi mesaisini ve molalarını kaydedebilsin");
         personalAttendance.setEnabled(false);
-        if (canManageAdmins) {
+        if (canCreateAdmins) {
             add(adminRole, 6, 2);
             add(personalAttendance, 0, 8);
             adminRole.setOnCheckedChangeListener((view, selected) -> {
@@ -1200,7 +1240,7 @@ public final class MainActivity extends Activity {
                 JSONObject body = ApiClient.json("employeeNumber", value(number).trim(), "fullName", value(name).trim(),
                     "hireDate", LocalDate.parse(value(date).trim()).toString(), "username", value(username).trim(),
                     "temporaryPassword", value(temporary), "role", adminRole.isChecked() ? "ADMIN" : "PERSONEL",
-                    "canWork", adminRole.isChecked() && personalAttendance.isChecked());
+                    "canWork", adminRole.isChecked() && personalAttendance.isChecked(), "duty", value(duty).trim());
                 String bearer = token;
                 task("Personel kaydediliyor…", () -> api.object("POST", "/v1/admin/employees", body, bearer), response -> {
                     employees();
@@ -1208,6 +1248,149 @@ public final class MainActivity extends Activity {
                 }, true);
             } catch (Exception error) { message(formError(error), true); }
         });
+    }
+
+    private android.widget.Spinner choice(String[] labels) {
+        android.widget.Spinner spinner = new android.widget.Spinner(this);
+        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<>(this,
+            android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setMinimumHeight(dp(46));
+        add(spinner, 0, 8);
+        return spinner;
+    }
+
+    private void addMailboxButton(LinearLayout header) {
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        android.widget.ImageButton icon = new android.widget.ImageButton(this);
+        icon.setImageResource(android.R.drawable.ic_dialog_email);
+        icon.setColorFilter(GREEN);
+        icon.setBackground(rounded(0xFFE0EEE9, 10));
+        icon.setContentDescription("Mesaj Kutusu");
+        icon.setOnClickListener(view -> messageList(false, null));
+        box.addView(icon, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        messageBadge = text("", 11, Color.WHITE, true);
+        messageBadge.setGravity(Gravity.CENTER);
+        messageBadge.setPadding(dp(4), 0, dp(4), 0);
+        messageBadge.setBackground(rounded(0xFFBA2439, 14));
+        messageBadge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        box.addView(messageBadge, new android.widget.FrameLayout.LayoutParams(-2, dp(18), Gravity.END | Gravity.TOP));
+        header.addView(box, new LinearLayout.LayoutParams(dp(48), dp(46)));
+        updateMessageBadge(unreadMessages);
+    }
+
+    private void updateMessageBadge(int count) {
+        unreadMessages = count;
+        if (messageBadge == null) return;
+        messageBadge.setText(Integer.toString(count));
+        messageBadge.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
+        View parent = (View) messageBadge.getParent();
+        if (parent instanceof android.widget.FrameLayout) {
+            ((android.widget.FrameLayout) parent).getChildAt(0)
+                .setContentDescription(count > 0 ? "Mesaj Kutusu, " + count + " okunmamış mesaj" : "Mesaj Kutusu");
+        }
+    }
+
+    private void messageList(boolean sent, Long before) {
+        screen("messages", sent ? "Gönderilen Mesajlar" : "Mesaj Kutusu", this::home, false);
+        if (admin) {
+            button("Yeni Mesaj", true, this::composeMessage);
+            button(sent ? "Gelen Mesajlar" : "Gönderilen Mesajlar", false, () -> messageList(!sent, null));
+        }
+        if (before != null) button("En Yeni Mesajlar", false, () -> messageList(sent, null));
+        String path = sent ? "/v1/admin/messages" : "/v1/messages";
+        String bearer = token;
+        task("Mesajlar yükleniyor…", () -> api.array(path + (before == null ? "" : "?before=" + before), bearer), rows -> {
+            if (rows.length() == 0) note("Gösterilecek mesaj yok.");
+            for (int index = 0; index < rows.length(); index++) {
+                JSONObject entry = rows.getJSONObject(index);
+                String heading = (!sent && entry.isNull("readUtc") ? "● " : "") + entry.optString("subject");
+                button(heading + "\n" + (sent ? "" : entry.optString("sender") + " · ") + when(entry, "sentUtc"),
+                    !sent && entry.isNull("readUtc"), () -> openMessage(entry, sent, before));
+            }
+            if (rows.length() == 50) button("Daha Eski Mesajlar", false, () ->
+                messageList(sent, rows.optJSONObject(49).optLong("id")));
+        }, true);
+    }
+
+    private void openMessage(JSONObject entry, boolean sent, Long before) {
+        long id = entry.optLong("id");
+        String bearer = token, endpoint = sent ? "/v1/admin/messages/" + id : "/v1/messages/" + id;
+        Runnable show = () -> {
+            screen("message", entry.optString("subject"), () -> messageList(sent, before), false);
+            note((sent ? "" : "Gönderen " + entry.optString("sender") + " · ") + when(entry, "sentUtc"));
+            add(text(entry.optString("body"), 16, INK, false), 2, 12);
+            if (sent) task("Okundu bilgisi yükleniyor…", () -> api.array(endpoint + "/receipts", bearer), recipients -> {
+                heading("Alıcılar ve Okundu Bilgisi");
+                for (int index = 0; index < recipients.length(); index++) {
+                    JSONObject person = recipients.getJSONObject(index);
+                    card(person.optString("fullName"), person.optString("username") + " · "
+                        + (person.isNull("readUtc") ? "Okunmadı" : "Okundu · " + when(person, "readUtc")));
+                }
+            }, true);
+            button(sent ? "Mesajı Herkesten Sil" : "Mesajı Sil", false, () ->
+                new AlertDialog.Builder(this).setMessage(sent ? "Mesaj tüm alıcıların kutusundan kaldırılsın mı?" : "Mesaj kutunuzdan kaldırılsın mı?")
+                    .setNegativeButton("Vazgeç", null)
+                    .setPositiveButton("Sil", (dialog, which) -> task("Mesaj siliniyor…",
+                        () -> api.object("DELETE", endpoint, null, bearer), ignored -> messageList(sent, before), true)).show());
+        };
+        if (sent) show.run();
+        else task("Mesaj açılıyor…", () -> api.object("POST", endpoint + "/read", null, bearer), ignored -> {
+            if (entry.isNull("readUtc")) updateMessageBadge(Math.max(0, unreadMessages - 1));
+            show.run();
+        }, true);
+    }
+
+    private void composeMessage() {
+        screen("compose", "Yeni Mesaj", () -> messageList(true, null), false);
+        String bearer = token;
+        task("Alıcılar yükleniyor…", () -> api.array("/v1/admin/messages/recipients", bearer), people -> {
+            heading("Alıcı");
+            android.widget.Spinner audience = choice(new String[]{"Toplu mesaj", "Bireysel mesaj"});
+            String[] labels = new String[people.length()];
+            for (int index = 0; index < labels.length; index++) {
+                JSONObject person = people.getJSONObject(index);
+                labels[index] = person.optString("fullName") + " · " + person.optString("username");
+            }
+            android.widget.Spinner recipient = choice(labels);
+            recipient.setVisibility(View.GONE);
+            CheckBox managers = new CheckBox(this);
+            managers.setText("Yöneticileri dahil et");
+            add(managers, 0, 8);
+            audience.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+                @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+                @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                    recipient.setVisibility(position == 1 ? View.VISIBLE : View.GONE);
+                    managers.setVisibility(position == 0 ? View.VISIBLE : View.GONE);
+                }
+            });
+            EditText subject = field("Konu", "", TEXT);
+            subject.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
+            EditText body = field("Mesaj", "", TEXT);
+            body.setSingleLine(false);
+            body.setInputType(TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            body.setMinLines(4);
+            body.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(3000)});
+            button("Gönder", true, () -> {
+                String title = value(subject), content = value(body);
+                boolean includeManagers = managers.isChecked();
+                boolean bulk = audience.getSelectedItemPosition() == 0;
+                JSONObject person = people.optJSONObject(recipient.getSelectedItemPosition());
+                if ((!bulk && person == null) || title.trim().isEmpty() || content.trim().isEmpty()) {
+                    message("Alıcı, konu ve mesaj alanlarını kontrol edin.", true);
+                    return;
+                }
+                task("Mesaj gönderiliyor…", () -> api.object("POST", "/v1/admin/messages", ApiClient.json(
+                    "subject", title, "body", content, "audience", bulk ? "all" : "one",
+                    "recipientId", bulk ? JSONObject.NULL : person.getInt("id"), "includeAdmins", includeManagers), bearer),
+                    result -> {
+                        messageList(true, null);
+                        new AlertDialog.Builder(this).setMessage(result.optInt("recipientCount") + " alıcıya mesaj gönderildi.")
+                            .setPositiveButton("Tamam", null).show();
+                    }, true);
+            });
+        }, true);
     }
 
     private void newTablet() {
