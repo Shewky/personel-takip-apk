@@ -94,6 +94,14 @@ public final class MainActivity extends Activity {
     private static final int SCAN_ADMIN = 126;
     private boolean canManageAdmins;
     private boolean canScanAsAdmin;
+    private boolean canWork;
+    private boolean includeInactive;
+    private LinearLayout employeeList;
+    private int employeeRequest;
+    private boolean heartbeatPending;
+    private final Runnable presenceHeartbeat = this::sendPresence;
+    private final Runnable employeeRefresh = this::refreshEmployees;
+    private static final DateTimeFormatter RETURN_DATE = DateTimeFormatter.ofPattern("dd-MM-uuuu");
     private Updates.Release requiredUpdate;
     private boolean installingUpdate;
     private boolean offlineReadOnly;
@@ -124,6 +132,8 @@ public final class MainActivity extends Activity {
             getSystemService(android.app.ActivityManager.class).getLockTaskModeState() == android.app.ActivityManager.LOCK_TASK_MODE_NONE)
             applyTabletPolicy();
         refreshWork();
+        sendPresence();
+        refreshEmployees();
         if (!updateChecking) {
             long delay = nextUpdateCheck - SystemClock.elapsedRealtime();
             if (delay <= 0) checkUpdates(false);
@@ -142,6 +152,8 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(workRefresh);
         handler.removeCallbacks(countdown);
         handler.removeCallbacks(updateCheck);
+        handler.removeCallbacks(presenceHeartbeat);
+        handler.removeCallbacks(employeeRefresh);
         super.onPause();
     }
 
@@ -173,6 +185,7 @@ public final class MainActivity extends Activity {
     }
     private void screen(String key, String title, Runnable back, boolean showSettings) {
         handler.removeCallbacks(workRefresh);
+        handler.removeCallbacks(employeeRefresh);
         screen = key;
         viewId++;
         handler.removeCallbacks(countdown);
@@ -379,6 +392,9 @@ public final class MainActivity extends Activity {
                 admin = response.getString("role").equals("ADMIN");
                 canManageAdmins = admin && response.optBoolean("canManageAdmins");
                 canScanAsAdmin = admin && response.optBoolean("canScan");
+                canWork = response.optBoolean("canWork", !admin);
+                includeInactive = false;
+                sendPresence();
                 mustChange = response.optBoolean("passwordChangeRequired");
                 pass.setText("");
                 offlineReadOnly = false;
@@ -448,6 +464,13 @@ public final class MainActivity extends Activity {
                     handler.post(() -> {
                         if (pageId != viewId || !bearer.equals(token) || isFinishing()) return;
                         boolean enabled = access.optBoolean("canScan");
+                        boolean working = access.optBoolean("canWork", canWork);
+                        if (working != canWork) {
+                            canWork = working;
+                            canScanAsAdmin = enabled;
+                            home();
+                            return;
+                        }
                         if (enabled != canScanAsAdmin) {
                             canScanAsAdmin = enabled;
                             showAdminScanAction(scannerActions);
@@ -455,7 +478,8 @@ public final class MainActivity extends Activity {
                     });
                 } catch (Exception ignored) {}
             });
-        } else {
+        }
+        if (canWork) {
             welcome = text("Mesai durumu yükleniyor…", 22, INK, true);
             add(welcome, 2, 10);
             workSummary = text("", 16, INK, false);
@@ -474,9 +498,23 @@ public final class MainActivity extends Activity {
     }
 
 
+    private void sendPresence() {
+        handler.removeCallbacks(presenceHeartbeat);
+        if (!visible || token.isEmpty() || requiredUpdate != null) return;
+        handler.postDelayed(presenceHeartbeat, 15000);
+        if (heartbeatPending) return;
+        heartbeatPending = true;
+        String bearer = token;
+        jobs.execute(() -> {
+            try { api.object("POST", "/v1/presence", null, bearer); }
+            catch (Exception ignored) {}
+            finally { handler.post(() -> heartbeatPending = false); }
+        });
+    }
+
     private void refreshWork() {
         handler.removeCallbacks(workRefresh);
-        if (requiredUpdate != null || !visible || admin || token.isEmpty() || (!screen.equals("home") && !screen.equals("qr"))) return;
+        if (requiredUpdate != null || !visible || !canWork || token.isEmpty() || (!screen.equals("home") && !screen.equals("qr"))) return;
         int page = viewId;
         if (workRequestPage == page) return;
         workRequestPage = page;
@@ -493,9 +531,11 @@ public final class MainActivity extends Activity {
                     }
                     if (requiredUpdate != null) return;
                     if (screen.equals("home")) {
-                        rememberWork(work);
+                        if (!admin) {
+                            rememberWork(work);
+                            syncLatestReport(bearer);
+                        }
                         showWork(work, true);
-                        syncLatestReport(bearer);
                     }
                     handler.postDelayed(workRefresh, 8000);
                 });
@@ -1046,28 +1086,117 @@ public final class MainActivity extends Activity {
     }
     private void employees() {
         screen("employees", "Personel Listesi", this::home, false);
-        String bearer = token;
-        task("Personel listesi yükleniyor…", () -> api.array("/v1/admin/employees", bearer), rows -> {
-            if (rows.length() == 0) note("Henüz personel kaydı yok.");
-            for (int i = 0; i < rows.length(); i++) {
-                JSONObject row = rows.getJSONObject(i);
-                int id = row.getInt("id");
-                String name = row.optString("fullName");
-                String role = row.optString("role", "");
-                String permission = "ADMIN".equals(role) ? "Yönetici" : "PERSONEL".equals(role) ? "Personel" : "Hesap yok";
-                int pending = row.optInt("pendingLeaveCount"), annual = row.optInt("pendingAnnualLeaveCount");
-                String details = "Personel no " + row.optString("employeeNumber") + " · " + permission;
-                if (pending > 0) details += "\nİzin onayı bekliyor · " + pending + " talep"
-                    + (annual > 0 ? " · " + annual + " yıllık izin" : "");
-                card(name, details);
-                button("Çalışma ve İzin Raporu", false, () -> report(id, LocalDate.now(TURKEY)));
-                String pendingDate = row.optString("firstPendingLeaveDate", "");
-                if (pending > 0 && !pendingDate.isEmpty()) button("Bekleyen İzne Git", false,
-                    () -> report(id, LocalDate.parse(pendingDate)));
-            }
-        }, true);
+        CheckBox filter = new CheckBox(this);
+        filter.setText("Pasif kullanıcıları gör");
+        filter.setChecked(includeInactive);
+        add(filter, 0, 6);
+        employeeList = new LinearLayout(this);
+        employeeList.setOrientation(LinearLayout.VERTICAL);
+        add(employeeList, 0, 8);
+        filter.setOnCheckedChangeListener((view, checked) -> {
+            includeInactive = checked;
+            refreshEmployees();
+        });
+        refreshEmployees();
     }
 
+    private void refreshEmployees() {
+        handler.removeCallbacks(employeeRefresh);
+        if (!visible || requiredUpdate != null || !screen.equals("employees") || token.isEmpty()) return;
+        int request = ++employeeRequest, pageId = viewId;
+        String bearer = token, path = "/v1/admin/employees?includeInactive=" + includeInactive;
+        jobs.execute(() -> {
+            try {
+                JSONArray rows = api.array(path, bearer);
+                handler.post(() -> {
+                    if (!visible || pageId != viewId || request != employeeRequest) return;
+                    drawEmployees(rows);
+                    message("", false);
+                    handler.postDelayed(employeeRefresh, 15000);
+                });
+            } catch (Exception error) {
+                handler.post(() -> {
+                    if (!visible || pageId != viewId || request != employeeRequest) return;
+                    message(errorText(error), true);
+                    handler.postDelayed(employeeRefresh, 15000);
+                });
+            }
+        });
+    }
+
+    private void drawEmployees(JSONArray rows) {
+        employeeList.removeAllViews();
+        LinearLayout previous = page;
+        page = employeeList;
+        try {
+            if (rows.length() == 0) note("Gösterilecek personel kaydı yok.");
+            for (int index = 0; index < rows.length(); index++) {
+                JSONObject row = rows.optJSONObject(index);
+                int id = row.optInt("id");
+                String name = row.optString("fullName"), role = row.optString("role", "");
+                boolean active = row.optBoolean("active"), online = active && row.optBoolean("online");
+                String permission = "ADMIN".equals(role) ? "Yönetici" : "PERSONEL".equals(role) ? "Personel" : "Hesap yok";
+                String username = row.isNull("username") ? "" : row.optString("username");
+                LinearLayout person = card(name + employeeActivity(row), "Personel no " + row.optString("employeeNumber")
+                    + " · " + permission + (username.isEmpty() ? "" : " · " + username) + (active ? "" : " · Pasif"));
+                if (row.optInt("pendingLeaveCount") > 0)
+                    person.addView(text("İzin onayı bekliyor", 14, 0xFF916000, true), 1);
+                add(text(online ? "● Çevrimiçi" : "● Çevrimdışı", 14, online ? 0xFF19764C : 0xFFAA3037, true), 0, 4);
+                String pending = row.optString("firstPendingLeaveDate", "");
+                button("Çalışma ve İzin Raporu", false,
+                    () -> report(id, row.isNull("firstPendingLeaveDate") || pending.isEmpty() ? LocalDate.now(TURKEY) : LocalDate.parse(pending)));
+                boolean manageable = !"ADMIN".equals(role) || canManageAdmins;
+                if (manageable && !username.equals("admin")) {
+                    if (!row.isNull("username") && !username.isEmpty()) button("Yeni Parola Belirle", false, () -> resetEmployeePassword(id, name));
+                    button(active ? "Pasife Al" : "Aktifleştir", false, () -> new AlertDialog.Builder(this)
+                        .setTitle(name).setMessage(active ? "Bu personel pasife alınsın mı?" : "Bu personel tekrar aktif edilsin mi?")
+                        .setNegativeButton("Vazgeç", null)
+                        .setPositiveButton("Onayla", (dialog, which) -> manageEmployee(id, "active", "active", !active)).show());
+                }
+            }
+        } finally { page = previous; }
+    }
+
+    private String employeeActivity(JSONObject row) {
+        if (!row.optBoolean("active")) return "";
+        Instant now = Instant.now();
+        if (!row.isNull("leaveStartedDate") && !row.isNull("leaveReturnDate")) {
+            LocalDate first = LocalDate.parse(row.optString("leaveStartedDate"));
+            LocalDate end = LocalDate.parse(row.optString("leaveReturnDate"));
+            long days = Math.max(1L, java.time.temporal.ChronoUnit.DAYS.between(first, LocalDate.now(TURKEY)) + 1);
+            return " (" + days + " gündür izinde · Dönüş " + RETURN_DATE.format(end) + ")";
+        }
+        String field = row.isNull("breakStartedUtc") ? "shiftStartedUtc" : "breakStartedUtc";
+        if (row.isNull(field)) return "";
+        long minutes = Math.max(0L, java.time.Duration.between(Instant.parse(row.optString(field)), now).toMinutes());
+        return " (" + minutes + " dakikadır " + (field.equals("breakStartedUtc") ? "molada" : "mesaide") + ")";
+    }
+
+    private void resetEmployeePassword(int id, String name) {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(PASS);
+        input.setHint("Yeni geçici parola");
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(name).setView(input)
+            .setMessage("Kullanıcı sonraki girişinde bu parolayı değiştirecek.")
+            .setNegativeButton("Vazgeç", null).setPositiveButton("Kaydet", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String password = value(input);
+            if (password.trim().isEmpty() || password.length() > 150) { input.setError("1–150 karakterlik parola girin."); return; }
+            dialog.dismiss();
+            manageEmployee(id, "password", "password", password);
+        });
+    }
+
+    private void manageEmployee(int id, String command, String field, Object value) {
+        String bearer = token;
+        task("Personel kaydediliyor…", () -> api.object("PUT", "/v1/admin/employees/" + id + "/" + command,
+            ApiClient.json(field, value), bearer), ignored -> {
+            refreshEmployees();
+            new AlertDialog.Builder(this).setMessage("Değişiklik kaydedildi.").setPositiveButton("Tamam", null).show();
+        }, true);
+    }
     private void showAdminScanAction(LinearLayout holder) {
         holder.removeAllViews();
         if (!canScanAsAdmin) return;
@@ -1185,20 +1314,18 @@ public final class MainActivity extends Activity {
         Runnable back = employee == null ? (offlineReadOnly ? this::offlineHome : this::home) : this::employees;
         screen("report", "Çalışma ve İzin", back, false);
         LinearLayout calendar = new LinearLayout(this);
-        if (employee == null) {
+        {
             calendar.setOrientation(LinearLayout.VERTICAL);
             add(calendar, 0, 12);
             LocalDate cachedDate = cachedReportDate();
-            boolean sameMonth = cachedDate != null && java.time.YearMonth.from(cachedDate).equals(java.time.YearMonth.from(date));
-            drawCalendar(calendar, date, sameMonth ? offline.optJSONObject("report") : null,
+            boolean sameMonth = employee == null && cachedDate != null && java.time.YearMonth.from(cachedDate).equals(java.time.YearMonth.from(date));
+            drawCalendar(calendar, employee, date, sameMonth ? offline.optJSONObject("report") : null,
                 sameMonth ? Instant.parse(offline.optString("reportAt")) : Instant.now());
-            if (offlineReadOnly) {
+            if (employee == null && offlineReadOnly) {
                 if (!showOfflineReport(date)) note("Bu ay için çevrimdışı kayıt yok.");
                 return;
             }
-        } else button("Tarih Seç · " + date, false, () ->
-            new DatePickerDialog(this, (picker, year, month, day) -> report(employee, LocalDate.of(year, month + 1, day)),
-                date.getYear(), date.getMonthValue() - 1, date.getDayOfMonth()).show());
+        }
         String path = "/v1/report?date=" + date + (employee == null ? "" : "&employeeId=" + employee);
         String bearer = token;
         task("Rapor yükleniyor…", () -> {
@@ -1212,10 +1339,8 @@ public final class MainActivity extends Activity {
                 if (!showOfflineReport(date)) message("Çevrimdışı açılabilecek bir rapor bulunmuyor.", true);
             } else {
                 Instant now = Instant.now();
-                if (employee == null) {
-                    rememberReport(result, date);
-                    drawCalendar(calendar, date, result, now);
-                }
+                if (employee == null && !admin) rememberReport(result, date);
+                drawCalendar(calendar, employee, date, result, now);
                 renderReport(employee, date, result, now, true, true);
             }
         }, true);
@@ -1234,17 +1359,17 @@ public final class MainActivity extends Activity {
         return start.isBefore(dayEnd) && (end.isAfter(dayStart) || (end.equals(start) && !start.isBefore(dayStart)));
     }
 
-    private void drawCalendar(LinearLayout calendar, LocalDate selected, JSONObject report, Instant asOf) {
+    private void drawCalendar(LinearLayout calendar, Integer employee, LocalDate selected, JSONObject report, Instant asOf) {
         calendar.removeAllViews();
         LocalDate first = selected.withDayOfMonth(1);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.addView(small("‹", "Önceki ay", () -> report(null, first.minusMonths(1))),
+        header.addView(small("‹", "Önceki ay", () -> report(employee, first.minusMonths(1))),
             new LinearLayout.LayoutParams(dp(44), dp(44)));
         TextView title = text(MONTH_LABEL.format(selected), 17, INK, true);
         title.setGravity(Gravity.CENTER);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(small("›", "Sonraki ay", () -> report(null, first.plusMonths(1))),
+        header.addView(small("›", "Sonraki ay", () -> report(employee, first.plusMonths(1))),
             new LinearLayout.LayoutParams(dp(44), dp(44)));
         calendar.addView(header);
         LinearLayout weekdays = new LinearLayout(this);
@@ -1268,7 +1393,7 @@ public final class MainActivity extends Activity {
                 for (int index = 0; shifts != null && index < shifts.length() && !worked; index++)
                     worked = shiftOnDate(shifts.optJSONObject(index), date, asOf);
                 Button item = small(Integer.toString(day) + (worked ? " •" : ""),
-                    DATE_LABEL.format(date) + (worked ? ", mesai var" : ", mesai kaydı yok"), () -> report(null, date));
+                    DATE_LABEL.format(date) + (worked ? ", mesai var" : ", mesai kaydı yok"), () -> report(employee, date));
                 item.setTextSize(14);
                 item.setSelected(date.equals(selected));
                 item.setBackground(rounded(date.equals(selected) ? GREEN : (worked ? 0xFFD9EEE6 : 0xFFF1F4F3), 7));
@@ -1283,12 +1408,12 @@ public final class MainActivity extends Activity {
     private void renderReport(Integer employee, LocalDate date, JSONObject report, Instant asOf, boolean online, boolean showSummaries) throws Exception {
         heading(report.optString("fullName"));
         if (employee != null && showSummaries) renderPeriods(report);
-        heading(employee == null ? DATE_LABEL.format(date) + " · Mesai Detayı" : "Giriş, Çıkış ve Mola");
+        heading(DATE_LABEL.format(date) + " · Mesai Detayı");
         JSONArray shifts = report.getJSONArray("shifts");
         boolean hasShift = false;
         for (int i = 0; i < shifts.length(); i++) {
             JSONObject shift = shifts.getJSONObject(i);
-            if (employee == null && !shiftOnDate(shift, date, asOf)) continue;
+            if (!shiftOnDate(shift, date, asOf)) continue;
             hasShift = true;
             JSONArray breaks = shift.getJSONArray("breaks");
             StringBuilder detail = new StringBuilder("Giriş: ").append(when(shift, "startUtc"))
@@ -1312,7 +1437,7 @@ public final class MainActivity extends Activity {
             card(sequence > 0 ? sequence + ". mesai · " + shiftState : shiftState, detail.toString());
         }
 
-        if (!hasShift) note(employee == null ? "Seçilen günde mesai kaydı yok." : "Seçilen dönemlerde mesai kaydı yok.");
+        if (!hasShift) note("Seçilen günde mesai kaydı yok.");
         if (employee == null && showSummaries) renderPeriods(report);
         heading("İzinler");
         note("Yıllık izin bakiyesi " + report.optString("annualLeaveBalance", "0") + " gün");
@@ -1320,7 +1445,7 @@ public final class MainActivity extends Activity {
             button("İzin Kaydı Oluştur", false, () -> createLeave(employee, date));
             button("Yıllık İzin Hakkı Ekle", false, () -> grantLeave(employee, date));
         }
-        if (employee == null && online) button("İzin Talebi Oluştur", true, () -> createLeave(null, date));
+        if (employee == null && !admin && online) button("İzin Talebi Oluştur", true, () -> createLeave(null, date));
         JSONArray leave = report.getJSONArray("leave");
         if (leave.length() == 0) note("Seçilen dönemlerde izin kaydı yok.");
         for (int i = 0; i < leave.length(); i++) {
@@ -1361,7 +1486,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void card(String title, String details) {
+    private LinearLayout card(String title, String details) {
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(dp(13), dp(11), dp(13), dp(11));
@@ -1373,6 +1498,7 @@ public final class MainActivity extends Activity {
             container.addView(second);
         }
         add(container, 2, 8);
+        return container;
     }
 
     private static String when(JSONObject item, String key) {
@@ -1400,7 +1526,7 @@ public final class MainActivity extends Activity {
         screen("newLeave", manager ? "İzin Kaydı" : "İzin Talebi", () -> report(employee, date), false);
         EditText first = leaveDateField("Başlangıç", date);
         EditText last = leaveDateField("Bitiş", date);
-        TextView length = text("Toplam 1 takvim günü", 15, INK, true);
+        TextView length = text(leaveSummary(1, date), 15, INK, true);
         length.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(length, 2, 10);
         android.text.TextWatcher recalculate = new android.text.TextWatcher() {
@@ -1408,8 +1534,8 @@ public final class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
             @Override public void afterTextChanged(android.text.Editable editable) {
                 try {
-                    long days = leaveDays(parseLeaveDate(first), parseLeaveDate(last));
-                    length.setText("Toplam " + days + " takvim günü");
+                    LocalDate end = parseLeaveDate(last);
+                    length.setText(leaveSummary(leaveDays(parseLeaveDate(first), end), end));
                 } catch (RuntimeException invalid) { length.setText("Geçerli bir tarih aralığı girin."); }
             }
         };
@@ -1441,18 +1567,34 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private static String leaveSummary(long days, LocalDate end) {
+        return "Toplam " + days + " takvim günü (izinden sonraki ilk mesai günü " + RETURN_DATE.format(end.plusDays(1)) + ")";
+    }
+
     private EditText leaveDateField(String label, LocalDate fallback) {
         EditText input = field(label + " (Gün.Ay.Yıl)", DATE_LABEL.format(fallback), TEXT);
-        button(label + " Takvimini Aç", false, () -> {
+        page.removeView(input);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        box.setBackground(rounded(Color.WHITE, 9));
+        input.setBackgroundColor(Color.TRANSPARENT);
+        input.setPaddingRelative(dp(13), dp(9), dp(54), dp(9));
+        box.addView(input, new android.widget.FrameLayout.LayoutParams(-1, -2));
+        android.widget.ImageButton calendar = new android.widget.ImageButton(this);
+        calendar.setImageResource(android.R.drawable.ic_menu_my_calendar);
+        calendar.setColorFilter(GREEN);
+        calendar.setBackgroundColor(Color.TRANSPARENT);
+        calendar.setContentDescription(label + " tarihi seç");
+        calendar.setOnClickListener(view -> {
             LocalDate chosen = fallback;
             try { chosen = parseLeaveDate(input); } catch (java.time.format.DateTimeParseException ignored) {}
             new DatePickerDialog(this, (picker, year, month, day) ->
                 input.setText(DATE_LABEL.format(LocalDate.of(year, month + 1, day))),
                 chosen.getYear(), chosen.getMonthValue() - 1, chosen.getDayOfMonth()).show();
         });
+        box.addView(calendar, new android.widget.FrameLayout.LayoutParams(dp(48), dp(47), Gravity.END | Gravity.CENTER_VERTICAL));
+        add(box, 0, 7);
         return input;
     }
-
     private static LocalDate parseLeaveDate(EditText input) {
         return LocalDate.parse(value(input).trim(), DATE_LABEL);
     }
