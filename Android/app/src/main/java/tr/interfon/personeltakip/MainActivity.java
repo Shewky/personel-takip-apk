@@ -98,7 +98,7 @@ public final class MainActivity extends Activity {
     private LinearLayout screenHeader;
     private byte[] pendingExcel;
     private static final int SAVE_EXCEL = 167;
-    private static final String EXCEL_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    private static final String EXCEL_TYPE = "application/vnd.ms-excel";
     private int employeeSort;
     private static final String[] EMPLOYEE_SORT = {"name", "leave", "duty"};
     private boolean canWork;
@@ -370,6 +370,15 @@ public final class MainActivity extends Activity {
                 handler.post(() -> {
                     busy = false;
                     if (isFinishing() || requestView != viewId) return;
+                    if (error instanceof ApiClient.Failure && (screen.equals("login") || screen.equals("adminSettings"))) {
+                        int code = ((ApiClient.Failure) error).status;
+                        if (code == 409 || code == 428) {
+                            new AlertDialog.Builder(this).setTitle("Cihaz Bağlantısı").setMessage(errorText(error))
+                                .setNegativeButton("Kapat", null)
+                                .setPositiveButton("Yeniden Bağlamak İçin Tıklayın", (dialog, which) -> openEnrollment()).show();
+                            return;
+                        }
+                    }
                     if (userSession && error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 401) {
                         token = ""; mustChange = false; admin = false; login();
                     }
@@ -728,7 +737,8 @@ public final class MainActivity extends Activity {
             try {
                 java.security.cert.X509Certificate certificate = enrollment.fetchCertificate();
                 String model = (Build.MANUFACTURER + " " + Build.MODEL).trim();
-                String secret = ApiClient.link(enrollment, certificate, model.substring(0, Math.min(150, model.length())));
+                String previous = enrollment.endpoint.equals(settings.endpoint()) ? settings.linkedDevice() : "";
+                String secret = ApiClient.link(enrollment, certificate, model.substring(0, Math.min(150, model.length())), previous);
                 return settings.enroll(enrollment.endpoint, certificate, secret);
             }
             catch (SSLException error) {
@@ -1829,7 +1839,7 @@ public final class MainActivity extends Activity {
                 Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 save.setType(EXCEL_TYPE);
                 save.addCategory(Intent.CATEGORY_OPENABLE);
-                save.putExtra(Intent.EXTRA_TITLE, "Mesai-" + period + "-" + date + ".xlsx");
+                save.putExtra(Intent.EXTRA_TITLE, "Mesai-" + period + "-" + date + ".xls");
                 try { startActivityForResult(save, SAVE_EXCEL); }
                 catch (RuntimeException error) { pendingExcel = null; throw error; }
             }, true);

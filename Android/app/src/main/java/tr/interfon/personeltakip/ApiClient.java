@@ -67,6 +67,8 @@ final class ApiClient {
             connection.setReadTimeout(25000);
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Authorization", "Bearer " + bearer);
+            String linked = settings.linkedDevice();
+            if (!linked.isEmpty()) connection.setRequestProperty("X-Personel-Device", linked);
             trust(connection, settings.certificate());
             int status = connection.getResponseCode();
             if (status != 200) throw new Failure(status, "Excel raporu indirilemedi (HTTP " + status + ").");
@@ -74,7 +76,7 @@ final class ApiClient {
         } finally { connection.disconnect(); }
     }
 
-    static String link(Enrollment device, X509Certificate certificate, String model) throws Exception {
+    static String link(Enrollment device, X509Certificate certificate, String model, String previous) throws Exception {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(device.endpoint + "/v1/devices/link").openConnection();
         try {
             connection.setConnectTimeout(8000);
@@ -84,6 +86,7 @@ final class ApiClient {
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "application/json");
             trust(connection, certificate);
+            if (!previous.isEmpty()) connection.setRequestProperty("X-Personel-Device", previous);
             byte[] bytes = json("ticket", device.ticket, "platform", "android", "model", model)
                 .toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream stream = connection.getOutputStream()) { stream.write(bytes); }

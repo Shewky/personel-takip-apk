@@ -20,7 +20,7 @@ Yerelde JDK 17, Android SDK 35 ve Gradle 8.11.1 ile çalıştırılabilir.
 
 ## GitHub Releases
 
-**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.12, sürüm kodu 1013. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.13 ve 1014).
+**Actions → Build & Release Personel Takip APK → Run workflow** seçin. Android klasörüne yapılan commit de iş akışını başlatır. Yeni APK için Gradle sürümünü artırın. Bu paketin sürümü 0.1.13, sürüm kodu 1014. Sonraki sürüm için Android/app/build.gradle dosyasında her iki değeri artırın (örneğin 0.1.14 ve 1015).
 
 İlk çalıştırmada Actions, Android/personel-ci-test-signing.p12 dosyasını varsayılan dala kaydeder. Sonraki derlemelerde aynı test imzası kullanılır. Açık depodaki anahtar yalnızca test içindir. Üretim dağıtımı için özel bir anahtar kullanın.
 
@@ -63,3 +63,5 @@ Android 0.1.10 ile yönetici hesabı oluştururken verilen mesai yetkisi, ilgili
 Android 0.1.11 için güncel HTA ile API ve Web Panelini Güncelle işlemini uygulayın. Bu işlem görev ve mesaj tabloları için şemayı 2. sürüme yükseltir.
 
 Android 0.1.12 için önce güncel HTA üzerinden API ve Web Panelini Güncelle işlemini çalıştırın. SQL şeması 3. sürüme yükselir. Ardından Bağlı Cihazlar → Yeni Ekle içinden Android veya web tarayıcılarını bağlayın. Günlük, haftalık ve aylık Excel raporları Performans Raporları bölümünden indirilebilir.
+
+Android 0.1.13 ile bağlı cihaz ilk başarılı girişte kullanıcıya atanır. Başka kullanıcı için HTA kaydıyla yeniden bağlantı gerekir. Çalışma raporları XLS biçiminde indirilir. API güncellemesini güncel HTA ile uygulayın.
