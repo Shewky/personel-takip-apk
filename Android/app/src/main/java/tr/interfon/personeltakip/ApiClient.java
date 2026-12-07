@@ -35,18 +35,9 @@ final class ApiClient {
             c.setRequestMethod(method);
             c.setRequestProperty("Accept", "application/json");
             if (bearer != null && !bearer.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + bearer);
-            X509Certificate cert = settings.certificate();
-            if (cert != null) {
-                cert.checkValidity();
-                KeyStore trusted = KeyStore.getInstance(KeyStore.getDefaultType());
-                trusted.load(null);
-                trusted.setCertificateEntry("personel-api", cert);
-                TrustManagerFactory tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-                tm.init(trusted);
-                SSLContext context = SSLContext.getInstance("TLS");
-                context.init(null, tm.getTrustManagers(), null);
-                c.setSSLSocketFactory(context.getSocketFactory());
-            }
+            trust(c, settings.certificate());
+            String linked = settings.linkedDevice();
+            if (!linked.isEmpty()) c.setRequestProperty("X-Personel-Device", linked);
             if (body != null) {
                 byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
                 c.setDoOutput(true);
@@ -69,8 +60,62 @@ final class ApiClient {
         } finally { c.disconnect(); }
     }
 
+    byte[] download(String path, String bearer) throws Exception {
+        HttpsURLConnection connection = (HttpsURLConnection) new URL(settings.endpoint() + path).openConnection();
+        try {
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(25000);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestProperty("Authorization", "Bearer " + bearer);
+            trust(connection, settings.certificate());
+            int status = connection.getResponseCode();
+            if (status != 200) throw new Failure(status, "Excel raporu indirilemedi (HTTP " + status + ").");
+            return readBytes(connection.getInputStream(), 16 * 1024 * 1024);
+        } finally { connection.disconnect(); }
+    }
+
+    static String link(Enrollment device, X509Certificate certificate, String model) throws Exception {
+        HttpsURLConnection connection = (HttpsURLConnection) new URL(device.endpoint + "/v1/devices/link").openConnection();
+        try {
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(10000);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            trust(connection, certificate);
+            byte[] bytes = json("ticket", device.ticket, "platform", "android", "model", model)
+                .toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream stream = connection.getOutputStream()) { stream.write(bytes); }
+            int code = connection.getResponseCode();
+            if (code != 200) {
+                String result = read(connection.getErrorStream(), 16384);
+                throw new Failure(code, result.isEmpty() ? "Cihaz bağlanamadı." :
+                    new JSONObject(result).optString("error", "Cihaz bağlanamadı."));
+            }
+            return new JSONObject(read(connection.getInputStream(), 16384)).getString("deviceSecret");
+        } finally { connection.disconnect(); }
+    }
+
+    private static void trust(HttpsURLConnection connection, X509Certificate cert) throws Exception {
+        if (cert == null) return;
+        cert.checkValidity();
+        KeyStore trusted = KeyStore.getInstance(KeyStore.getDefaultType());
+        trusted.load(null);
+        trusted.setCertificateEntry("personel-api", cert);
+        TrustManagerFactory tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tm.init(trusted);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, tm.getTrustManagers(), null);
+        connection.setSSLSocketFactory(context.getSocketFactory());
+    }
+
     static String read(InputStream input, int limit) throws Exception {
-        if (input == null) return "";
+        return new String(readBytes(input, limit), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readBytes(InputStream input, int limit) throws Exception {
+        if (input == null) return new byte[0];
         try (InputStream in = input; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] bytes = new byte[8192];
             int length;
@@ -78,7 +123,7 @@ final class ApiClient {
                 if (out.size() + length > limit) throw new java.io.IOException("Yanıt boyutu sınırı aşıldı.");
                 out.write(bytes, 0, length);
             }
-            return out.toString(StandardCharsets.UTF_8.name());
+            return out.toByteArray();
         }
     }
 

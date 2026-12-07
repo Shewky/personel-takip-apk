@@ -17,19 +17,22 @@ import org.json.JSONObject;
 
 final class Enrollment {
     final String endpoint;
+    final String ticket;
     private final String host;
     private final byte[] fingerprint;
 
-    private Enrollment(String endpoint, String host, byte[] fingerprint) {
+    private Enrollment(String endpoint, String host, byte[] fingerprint, String ticket) {
         this.endpoint = endpoint;
+        this.ticket = ticket;
         this.host = host;
         this.fingerprint = fingerprint;
     }
 
     static Enrollment parse(String raw) {
-        if (raw == null || raw.length() > 160) throw invalidCode();
+        if (raw == null || raw.length() > 240) throw invalidCode();
         String[] parts = raw.trim().split("\\|", -1);
-        if (parts.length != 3 || !parts[0].equals("PTSET1") || !parts[2].matches("[a-fA-F0-9]{64}"))
+        if (parts.length != 4 || !parts[0].equals("PTSET2") || !parts[2].matches("[a-fA-F0-9]{64}") ||
+            !parts[3].matches("[A-Za-z0-9_-]{43}"))
             throw invalidCode();
 
         final URI uri;
@@ -46,7 +49,7 @@ final class Enrollment {
             int at = i * 2;
             digest[i] = (byte) Integer.parseInt(parts[2].substring(at, at + 2), 16);
         }
-        return new Enrollment("https://" + host + ":8443", host, digest);
+        return new Enrollment("https://" + host + ":8443", host, digest, parts[3]);
     }
 
     private static IllegalArgumentException invalidCode() {

@@ -65,8 +65,17 @@ final class LocalSettings {
             uri.getQuery() != null || uri.getFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535) {
             throw new IllegalArgumentException("HTTPS adresi girin. Örnek " + DEFAULT_API);
         }
-        prefs.edit().putString("api", uri.getScheme() + "://" + uri.getRawAuthority())
-            .remove("repo").putBoolean("tablet", tabletMode).apply();
+        String next = uri.getScheme() + "://" + uri.getRawAuthority();
+        SharedPreferences.Editor editor = prefs.edit().putString("api", next).remove("repo").putBoolean("tablet", tabletMode);
+        if (!next.equals(endpoint())) editor.remove("linkedDevice");
+        editor.apply();
+    }
+
+    boolean hasLinkedDevice() { return prefs.contains("linkedDevice"); }
+
+    String linkedDevice() throws Exception {
+        String value = prefs.getString("linkedDevice", "");
+        return value.isEmpty() ? "" : decrypt(value);
     }
 
     boolean hasCertificate() { return !prefs.getString("certificate", "").isEmpty(); }
@@ -76,12 +85,13 @@ final class LocalSettings {
         return value.isEmpty() ? null : parse(Base64.decode(value, Base64.NO_WRAP));
     }
 
-    boolean enroll(String endpoint, X509Certificate certificate) throws Exception {
+    boolean enroll(String endpoint, X509Certificate certificate, String linkedDevice) throws Exception {
         certificate.checkValidity();
         String nextCert = Base64.encodeToString(certificate.getEncoded(), Base64.NO_WRAP);
         String previousCert = prefs.getString("certificate", "");
         boolean removeDevice = prefs.contains("device") && !nextCert.equals(previousCert);
-        SharedPreferences.Editor editor = prefs.edit().putString("api", endpoint).putString("certificate", nextCert);
+        SharedPreferences.Editor editor = prefs.edit().putString("api", endpoint).putString("certificate", nextCert)
+            .putString("linkedDevice", encrypt(linkedDevice));
         if (removeDevice) editor.remove("device");
         if (!editor.commit()) throw new IllegalStateException("API bağlantı ayarları kaydedilemedi.");
         return removeDevice;

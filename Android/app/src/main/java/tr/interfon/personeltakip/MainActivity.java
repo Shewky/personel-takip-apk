@@ -95,6 +95,10 @@ public final class MainActivity extends Activity {
     private boolean canCreateAdmins;
     private int unreadMessages;
     private TextView messageBadge;
+    private LinearLayout screenHeader;
+    private byte[] pendingExcel;
+    private static final int SAVE_EXCEL = 167;
+    private static final String EXCEL_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private int employeeSort;
     private static final String[] EMPLOYEE_SORT = {"name", "leave", "duty"};
     private boolean canWork;
@@ -220,7 +224,10 @@ public final class MainActivity extends Activity {
         messageBadge = null;
         if (showSettings && !settings.tabletMode() && !token.isEmpty() && !mustChange)
             addMailboxButton(header);
+        if (showSettings && admin && !token.isEmpty() && !mustChange && !settings.tabletMode())
+            header.addView(small("◷", "Çalışma Saati Hedefleri", this::workTargets), new LinearLayout.LayoutParams(dp(46), dp(46)));
         if (showSettings) header.addView(small("⚙", "Ayarlar", this::openAdminSettings), new LinearLayout.LayoutParams(dp(48), dp(46)));
+        screenHeader = header;
         root.addView(header);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -383,7 +390,7 @@ public final class MainActivity extends Activity {
 
     private void login() {
         screen("login", "Personel Takip", null, true);
-        if (!settings.hasCertificate()) {
+        if (!settings.hasLinkedDevice()) {
             note("İlk kurulum için işletme ana bilgisayarını kullanarak “Cihaz Bağla” seçeneğiyle aşağıdaki buton yardımıyla QR kodu okutunuz.");
             button("Kurulum QR Kodunu Okut", true, this::openEnrollment);
         }
@@ -680,7 +687,7 @@ public final class MainActivity extends Activity {
         if (settings.tabletMode()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         heading("Personel QR kodu");
         note("Personel telefonundaki giriş, çıkış veya mola kodunu ön kameraya gösterin.");
-        if (!settings.hasCertificate()) button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
+        if (!settings.hasLinkedDevice()) button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
         button("GİRİŞ-ÇIKIŞ OKUT", true, () -> {
             try {
                 handler.removeCallbacks(clearScanResult);
@@ -718,7 +725,12 @@ public final class MainActivity extends Activity {
         catch (IllegalArgumentException error) { message(error.getMessage(), true); return; }
         boolean returnToTablet = screen.equals("tablet") || settings.tabletMode();
         task("API sertifikası doğrulanıyor…", () -> {
-            try { return settings.enroll(enrollment.endpoint, enrollment.fetchCertificate()); }
+            try {
+                java.security.cert.X509Certificate certificate = enrollment.fetchCertificate();
+                String model = (Build.MANUFACTURER + " " + Build.MODEL).trim();
+                String secret = ApiClient.link(enrollment, certificate, model.substring(0, Math.min(150, model.length())));
+                return settings.enroll(enrollment.endpoint, certificate, secret);
+            }
             catch (SSLException error) {
                 throw new java.io.IOException("HTTPS doğrulanamadı. HTA içindeki güncel kurulum QR kodunu okutun.", error);
             }
@@ -748,7 +760,7 @@ public final class MainActivity extends Activity {
     }
 
     private void saveTabletKeyFromQr(String raw) {
-        if (!settings.hasCertificate()) {
+        if (!settings.hasLinkedDevice()) {
             message("Önce ana bilgisayardaki Kurulum QR Kodunu okutun.", true);
             return;
         }
@@ -782,6 +794,21 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SAVE_EXCEL) {
+            byte[] file = pendingExcel;
+            pendingExcel = null;
+            if (result == RESULT_OK && data != null && data.getData() != null && file != null) {
+                android.net.Uri destination = data.getData();
+                jobs.execute(() -> {
+                    try (java.io.OutputStream out = getContentResolver().openOutputStream(destination, "w")) {
+                        if (out == null) throw new java.io.IOException("Excel dosyası açılamadı.");
+                        out.write(file);
+                        handler.post(() -> message("Excel dosyası kaydedildi.", false));
+                    } catch (Exception error) { handler.post(() -> message(errorText(error), true)); }
+                });
+            }
+            return;
+        }
         if (requiredUpdate != null && request != Updates.INSTALL_PERMISSION) {
             showRequiredUpdate();
             return;
@@ -864,7 +891,7 @@ public final class MainActivity extends Activity {
         task("QR kodu oluşturuluyor…", () -> {
             JSONObject response = api.object("POST", "/v1/qr", ApiClient.json("operation", operation), bearer);
             String code = response.getString("qr");
-            long ttl = Math.max(1, Math.min(60, response.optInt("validForSeconds", 60)));
+            long ttl = Math.max(1, Math.min(5, response.optInt("validForSeconds", 5)));
             return new QrImage(qrBitmap(code), requested + ttl * 1000);
         }, image -> {
             qrExpiry = image.expires;
@@ -946,7 +973,7 @@ public final class MainActivity extends Activity {
             credentials.setVisibility(enabled ? View.VISIBLE : View.GONE));
         page = credentials;
         button("Tablet Anahtarı QR Kodunu Okut", false, () -> {
-            if (!settings.hasCertificate()) {
+            if (!settings.hasLinkedDevice()) {
                 message("Önce ana bilgisayardaki Kurulum QR Kodunu okutun.", true);
                 return;
             }
@@ -1740,6 +1767,8 @@ public final class MainActivity extends Activity {
     private void performance(LocalDate date) {
         LocalDate month = date.withDayOfMonth(1);
         screen("performance", "Performans Raporları", this::home, false);
+        screenHeader.addView(small("↓", "Excel Raporu İndir", () -> chooseExcel(date)),
+            new LinearLayout.LayoutParams(dp(46), dp(46)));
         button("Ay Seç · " + MONTH_LABEL.format(month), true, () ->
             new DatePickerDialog(this, (picker, year, selectedMonth, day) ->
                 performance(LocalDate.of(year, selectedMonth + 1, 1)),
@@ -1749,6 +1778,61 @@ public final class MainActivity extends Activity {
         String bearer = token;
         task("Performans raporu yükleniyor…", () -> api.object("GET", "/v1/admin/performance?date=" + month, null, bearer),
             report -> renderPerformance(report), true);
+    }
+
+    private void workTargets() {
+        screen("workTargets", "Çalışma Saati Hedefleri", this::home, false);
+        String bearer = token;
+        task("Hedefler yükleniyor…", () -> api.object("GET", "/v1/admin/targets", null, bearer), current -> {
+            note("Boş bırakılan hedeflerde günlük 9 saat, haftalık 45 saat uygulanır. Aylık hedef boşsa haftalık hedef × 52 ÷ 12 kullanılır.");
+            EditText daily = field("Günlük saat", targetText(current, "daily"), NUM | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            EditText weekly = field("Haftalık saat", targetText(current, "weekly"), NUM | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            EditText monthly = field("Aylık saat", targetText(current, "monthly"), NUM | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            button("Hedefleri Kaydet", true, () -> {
+                try {
+                    JSONObject values = ApiClient.json("daily", targetNumber(daily), "weekly", targetNumber(weekly),
+                        "monthly", targetNumber(monthly));
+                    task("Hedefler kaydediliyor…", () -> api.object("PUT", "/v1/admin/targets", values, bearer),
+                        ignored -> { home(); message("Çalışma hedefleri kaydedildi.", false); }, true);
+                } catch (Exception error) { message("Saat alanlarına geçerli bir sayı girin.", true); }
+            });
+        }, true);
+    }
+
+    private static String targetText(JSONObject data, String key) {
+        return data.isNull(key) ? "" : data.optString(key);
+    }
+
+    private static Object targetNumber(EditText input) {
+        String value = input.getText().toString().trim().replace(',', '.');
+        return value.isEmpty() ? JSONObject.NULL : new java.math.BigDecimal(value);
+    }
+
+    private void chooseExcel(LocalDate selected) {
+        if (pendingExcel != null) return;
+        String[] modes = {"day", "week", "month"};
+        String[] labels = {"Günlük Çalışma Raporu", "Haftalık Çalışma Raporu", "Aylık Çalışma Raporu"};
+        new AlertDialog.Builder(this).setTitle("Excel Çalışma Raporu").setItems(labels, (dialog, item) -> {
+            DatePickerDialog picker = new DatePickerDialog(this, (view, year, month, day) ->
+                downloadExcel(modes[item], LocalDate.of(year, month + 1, day)),
+                selected.getYear(), selected.getMonthValue() - 1, selected.getDayOfMonth());
+            picker.setTitle(item == 0 ? "Rapor gününü seç" : item == 1 ? "Rapor haftasından bir gün seç" : "Rapor ayından bir gün seç");
+            picker.show();
+        }).setNegativeButton("Kapat", null).show();
+    }
+
+    private void downloadExcel(String period, LocalDate date) {
+        String bearer = token;
+        task("Excel hazırlanıyor…", () -> api.download("/v1/admin/performance/export?period=" + period + "&date=" + date, bearer),
+            bytes -> {
+                pendingExcel = bytes;
+                Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                save.setType(EXCEL_TYPE);
+                save.addCategory(Intent.CATEGORY_OPENABLE);
+                save.putExtra(Intent.EXTRA_TITLE, "Mesai-" + period + "-" + date + ".xlsx");
+                try { startActivityForResult(save, SAVE_EXCEL); }
+                catch (RuntimeException error) { pendingExcel = null; throw error; }
+            }, true);
     }
 
     private void renderPerformance(JSONObject report) throws Exception {
