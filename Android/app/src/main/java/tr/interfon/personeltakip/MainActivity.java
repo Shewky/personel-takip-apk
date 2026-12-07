@@ -7,6 +7,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -17,8 +18,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -78,6 +82,7 @@ public final class MainActivity extends Activity {
     private int viewId;
     private String screen = "";
     private boolean busy;
+    private CheckBox physicalReaderSetting;
     private boolean visible;
     private String token = "";
     private boolean admin;
@@ -179,6 +184,9 @@ public final class MainActivity extends Activity {
     }
 
     private void applyTabletPolicy() {
+        int orientation = settings.tabletMode() ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        if (getRequestedOrientation() != orientation) setRequestedOrientation(orientation);
         try { TabletPolicy.apply(this, settings.tabletMode()); }
         catch (RuntimeException error) { message("Android kiosk ilkesi uygulanamadı: " + errorText(error), true); }
     }
@@ -587,7 +595,7 @@ public final class MainActivity extends Activity {
             int shiftNumber = work.optInt("shiftNumber");
             String ordinal = today && shiftNumber > 1 ? "\nBugün başlattığınız " + shiftNumber + ". mesainiz." : "";
             workSummary.setText(start + ordinal + end + "\n" + work.optLong("breakSeconds") / 60 + " dakika mola kullandın." +
-                "\nToplam mesai " + hours(work.optLong("grossSeconds")) + " · Net çalışma " + hours(work.optLong("netSeconds")));
+                "\nToplam mesai " + hours(work.optLong("grossSeconds")) + " (mola dahil)");
         }
         actions.removeAllViews();
         if (!live) {
@@ -695,8 +703,13 @@ public final class MainActivity extends Activity {
         screen("tablet", "Tablet Okutucu", settings.tabletMode() ? null : this::startScreen, true);
         if (settings.tabletMode()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         heading("Personel QR kodu");
-        note("Personel telefonundaki giriş, çıkış veya mola kodunu ön kameraya gösterin.");
         if (!settings.hasLinkedDevice()) button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
+        if (settings.tabletMode() && settings.physicalReader()) {
+            note("Giriş, çıkış veya mola QR kodunu fiziki okuyucuyla okutun.");
+            tabletReaderInput();
+            return;
+        }
+        note("Personel telefonundaki giriş, çıkış veya mola kodunu ön kameraya gösterin.");
         button("GİRİŞ-ÇIKIŞ OKUT", true, () -> {
             try {
                 handler.removeCallbacks(clearScanResult);
@@ -704,6 +717,47 @@ public final class MainActivity extends Activity {
                 openFrontQr(SCAN_QR, "Personel QR kodunu okutun");
             } catch (Exception error) { message(errorText(error), true); }
         });
+    }
+
+    private void tabletReaderInput() {
+        EditText reader = field("Personel QR kodu", "", TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        reader.setSingleLine(true);
+        reader.setShowSoftInputOnFocus(false);
+        reader.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable input) {
+                String code = input.toString().trim();
+                if (!code.startsWith("PT1:") || !isTabletKey(code.substring(4))) return;
+                input.clear();
+                submitTabletCode(code);
+            }
+        });
+        reader.setOnEditorActionListener((view, action, event) -> {
+            if (event != null && event.getKeyCode() != KeyEvent.KEYCODE_ENTER) return false;
+            if (event == null || event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (reader.length() != 0) {
+                    reader.getText().clear();
+                    message("Personel QR kodu okunamadı. Tekrar okutun.", true);
+                }
+            }
+            return true;
+        });
+        reader.setOnKeyListener((view, key, event) -> key == KeyEvent.KEYCODE_TAB);
+        reader.requestFocus();
+    }
+
+    private void submitTabletCode(String code) {
+        if (busy) { message("Önceki işlem tamamlanınca QR kodunu yeniden okutun.", true); return; }
+        String key;
+        try { key = settings.tabletKey(); }
+        catch (Exception error) { message(errorText(error), true); return; }
+        if (key.isEmpty()) { message("Ayarlardan tablet anahtarını girin.", true); return; }
+        handler.removeCallbacks(clearScanResult);
+        task("QR doğrulanıyor…", () -> api.object("POST", "/v1/scan",
+            ApiClient.json("qr", code), key), response ->
+            showScanResult(operationLabel(response.optString("operation")) + " kaydedildi · " +
+                response.optString("employee")), false);
     }
 
     private void openEnrollment() {
@@ -765,7 +819,10 @@ public final class MainActivity extends Activity {
             options.setCameraId(cameraId);
             options.setBeepEnabled(false);
             options.setCaptureActivity(TabletCaptureActivity.class);
-            startActivityForResult(options.createScanIntent(this), request);
+            options.setOrientationLocked(false);
+            Intent intent = options.createScanIntent(this);
+            intent.putExtra(TabletCaptureActivity.LANDSCAPE, settings.tabletMode());
+            startActivityForResult(intent, request);
         } catch (Exception error) { message(errorText(error), true); }
     }
 
@@ -780,7 +837,7 @@ public final class MainActivity extends Activity {
         }
         try {
             settings.tabletKey(raw.substring(TABLET_KEY_PREFIX.length()));
-            settings.enableTablet();
+            settings.enableTablet(physicalReaderSetting != null && physicalReaderSetting.isChecked());
             token = ""; admin = false; mustChange = false;
             clearOffline();
             tablet();
@@ -836,11 +893,7 @@ public final class MainActivity extends Activity {
             ScanIntentResult scan = ScanIntentResult.parseActivityResult(result, data);
             if (scan != null && scan.getContents() != null) {
                 if (!screen.equals("tablet")) tablet();
-                String code = scan.getContents();
-                task("QR doğrulanıyor…", () -> api.object("POST", "/v1/scan",
-                    ApiClient.json("qr", code), settings.tabletKey()), response ->
-                    showScanResult(operationLabel(response.optString("operation")) + " kaydedildi · " +
-                        response.optString("employee")), false);
+                submitTabletCode(scan.getContents());
             }
         } else if (request == Updates.INSTALL_PERMISSION) {
             updates.resumeInstall();
@@ -990,6 +1043,11 @@ public final class MainActivity extends Activity {
             openFrontQr(SCAN_TABLET_KEY, "Tablet anahtarı QR kodunu ön kameraya gösterin");
         });
         EditText key = field("Yeni tablet anahtarı", "", PASS);
+        CheckBox physicalReader = new CheckBox(this);
+        physicalReader.setText("Fiziki okuyucusu var");
+        physicalReader.setChecked(settings.physicalReader());
+        physicalReaderSetting = physicalReader;
+        add(physicalReader, 6, 8);
         note("Mevcut tablet anahtarını korumak için kutuyu boş bırakın.");
         page = settingsPage;
         button("Ayarları Kaydet", true, () -> {
@@ -998,7 +1056,7 @@ public final class MainActivity extends Activity {
                 String device = tabletMode.isChecked() ? value(key).trim() : "";
                 if (!device.isEmpty() && !isTabletKey(device))
                     throw new IllegalArgumentException("Tablet anahtarı geçersiz.");
-                settings.save(value(endpoint), tabletMode.isChecked());
+                settings.save(value(endpoint), tabletMode.isChecked(), physicalReader.isChecked());
                 if (!previous.equals(settings.endpoint())) {
                     token = ""; admin = false; mustChange = false;
                     clearOffline();
@@ -1526,12 +1584,12 @@ public final class MainActivity extends Activity {
             for (int index = 0; shifts != null && index < shifts.length(); index++)
                 if (shiftOnDate(shifts.optJSONObject(index), date, asOf)) return true;
             return false;
-        }, date -> report(employee, date), month -> report(employee, month));
+        }, date -> report(employee, date), month -> report(employee, month), date -> true);
     }
 
     private void drawMonthCalendar(LinearLayout calendar, LocalDate selected,
             java.util.function.Predicate<LocalDate> workedOn, java.util.function.Consumer<LocalDate> select,
-            java.util.function.Consumer<LocalDate> changeMonth) {
+            java.util.function.Consumer<LocalDate> changeMonth, java.util.function.Predicate<LocalDate> visibleDay) {
         calendar.removeAllViews();
         LocalDate first = selected.withDayOfMonth(1);
         LinearLayout header = new LinearLayout(this);
@@ -1560,6 +1618,7 @@ public final class MainActivity extends Activity {
                 cell.setMargins(dp(1), dp(1), dp(1), dp(1));
                 if (day < 1 || day > first.lengthOfMonth()) { week.addView(new View(this), cell); continue; }
                 LocalDate date = first.withDayOfMonth(day);
+                if (!visibleDay.test(date)) { week.addView(new View(this), cell); continue; }
                 boolean worked = workedOn.test(date);
                 Button item = small(Integer.toString(day) + (worked ? " •" : ""),
                     DATE_LABEL.format(date) + (worked ? ", mesai var" : ", mesai kaydı yok"), () -> select.accept(date));
@@ -1599,8 +1658,7 @@ public final class MainActivity extends Activity {
             long gross = elapsedSeconds(shift, "startUtc", "endUtc", asOf);
             if (breaks.length() == 0) detail.append("\nMola kaydı yok");
             detail.append("\n\nToplam mola: ").append(hours(pauses))
-                .append("\nBrüt mesai: ").append(hours(gross))
-                .append("\nNet çalışma: ").append(hours(Math.max(0, gross - pauses)));
+                .append("\nToplam mesai (mola dahil): ").append(hours(gross));
             String shiftState = shift.isNull("endUtc") ? "Devam eden mesai" : "Tamamlanan mesai";
             int sequence = shift.optInt("shiftNumber");
             card(sequence > 0 ? sequence + ". mesai · " + shiftState : shiftState, detail.toString());
@@ -1648,9 +1706,9 @@ public final class MainActivity extends Activity {
             JSONObject period = periods.getJSONObject(i);
             String label = period.optString("kind").equals("day") ? "Günlük" :
                 (period.optString("kind").equals("week") ? "Haftalık" : "Aylık");
-            card(label + " · Net " + hours(period.optLong("netSeconds")),
+            card(label + " · Mesai " + hours(period.optLong("grossSeconds")),
                 period.optString("start") + " – " + period.optString("end") +
-                "\nBrüt " + hours(period.optLong("grossSeconds")) + " · Mola " + hours(period.optLong("breakSeconds")) +
+                "\nMola dahil · Mola " + hours(period.optLong("breakSeconds")) +
                 (period.optInt("openShifts") > 0 ? " · " + period.optInt("openShifts") + " açık mesai" : ""));
         }
     }
@@ -1846,53 +1904,53 @@ public final class MainActivity extends Activity {
     }
 
     private void renderPerformance(JSONObject report) throws Exception {
-        JSONArray people = report.getJSONArray("employees"), days = report.getJSONArray("days");
-        long teamNet = 0, teamBreak = 0, maxPeople = 1, maxDaily = 1;
+        JSONArray people = report.getJSONArray("employees"), reportedDays = report.getJSONArray("days");
+        java.util.Map<LocalDate, JSONObject> days = new java.util.LinkedHashMap<>();
+        for (int index = 0; index < reportedDays.length(); index++) {
+            JSONObject day = reportedDays.getJSONObject(index);
+            if (day.optInt("employees") > 0) days.put(LocalDate.parse(day.getString("date")), day);
+        }
+        long teamWork = 0, teamBreak = 0, maxPeople = 1, maxDaily = 1;
         int open = 0, worked = 0;
         for (int index = 0; index < people.length(); index++) {
             JSONObject person = people.getJSONObject(index);
-            long net = person.optLong("netSeconds"), breaks = person.optLong("breakSeconds");
-            teamNet += net;
+            long work = workSeconds(person), breaks = person.optLong("breakSeconds");
+            teamWork += work;
             teamBreak += breaks;
             open += person.optInt("openShifts");
             if (person.optInt("workedDays") > 0) worked++;
-            maxPeople = Math.max(maxPeople, net + breaks);
+            maxPeople = Math.max(maxPeople, work);
         }
-        for (int index = 0; index < days.length(); index++) {
-            JSONObject day = days.getJSONObject(index);
-            maxDaily = Math.max(maxDaily, day.optLong("netSeconds") + day.optLong("breakSeconds"));
-        }
+        for (JSONObject day : days.values()) maxDaily = Math.max(maxDaily, workSeconds(day));
         card("Aylık Ekip Özeti", worked + " / " + people.length() + " çalışan mesai yaptı"
-            + "\nNet çalışma " + hours(teamNet) + " · Mola " + hours(teamBreak) + "\nAçık mesai " + open);
-        note("Yeşil: net çalışma · Turuncu: mola. Sürelere tamamlanan mesailer dahildir.");
-        renderPie("Aylık Toplam Net Çalışma Payı", people, "netSeconds", "En çok net çalışan");
-        if (days.length() > 0) {
-            LocalDate first = LocalDate.parse(report.getString("start"));
-            LocalDate last = LocalDate.parse(report.getString("end"));
+            + "\nMesai (mola dahil) " + hours(teamWork) + " · Mola " + hours(teamBreak) + "\nAçık mesai " + open);
+        note("Yeşil: mola dışındaki süre · Turuncu: mola. Sürelere tamamlanan mesailer dahildir.");
+        renderPie("Aylık Toplam Mesai Payı", people, "workSeconds", "En uzun mesai");
+        if (!days.isEmpty()) {
             LocalDate today = LocalDate.now(TURKEY);
-            LocalDate selected = today.isBefore(first) || today.isAfter(last) ? first : today;
+            LocalDate selected = days.containsKey(today) ? today : java.util.Collections.max(days.keySet());
             LinearLayout dailyPies = new LinearLayout(this);
             dailyPies.setOrientation(LinearLayout.VERTICAL);
             add(dailyPies, 0, 12);
-            renderDailyPies(dailyPies, days, first, selected);
-        }
+            renderDailyPies(dailyPies, days, selected);
+        } else note("Bu ay için günlük mesai kaydı yok.");
         heading("Çalışana Göre Çalışma ve Mola");
         for (int index = 0; index < people.length(); index++) {
             JSONObject person = people.getJSONObject(index);
-            long net = person.optLong("netSeconds"), breaks = person.optLong("breakSeconds");
+            long work = workSeconds(person), breaks = person.optLong("breakSeconds");
             chartRow(person.optString("fullName") + (person.optBoolean("active") ? "" : " · Pasif"),
                 person.optInt("workedDays") + " çalışılan gün · " + person.optInt("openShifts") + " açık mesai",
-                net, breaks, maxPeople);
+                work, breaks, maxPeople);
         }
-        heading("Günlük Ekip Çalışması");
-        for (int index = 0; index < days.length(); index++) {
-            JSONObject day = days.getJSONObject(index);
-            chartRow(DATE_LABEL.format(LocalDate.parse(day.getString("date"))), day.optInt("employees") + " çalışan",
-                day.optLong("netSeconds"), day.optLong("breakSeconds"), maxDaily);
+        if (!days.isEmpty()) heading("Günlük Ekip Çalışması");
+        for (java.util.Map.Entry<LocalDate, JSONObject> entry : days.entrySet()) {
+            JSONObject day = entry.getValue();
+            chartRow(DATE_LABEL.format(entry.getKey()), day.optInt("employees") + " çalışan",
+                workSeconds(day), day.optLong("breakSeconds"), maxDaily);
         }
     }
 
-    private void renderDailyPies(LinearLayout container, JSONArray days, LocalDate first, LocalDate selected) {
+    private void renderDailyPies(LinearLayout container, java.util.Map<LocalDate, JSONObject> days, LocalDate selected) {
         container.removeAllViews();
         LinearLayout previous = page;
         page = container;
@@ -1901,16 +1959,20 @@ public final class MainActivity extends Activity {
             LinearLayout calendar = new LinearLayout(this);
             calendar.setOrientation(LinearLayout.VERTICAL);
             add(calendar, 0, 10);
-            drawMonthCalendar(calendar, selected, date -> {
-                JSONObject item = days.optJSONObject((int) java.time.temporal.ChronoUnit.DAYS.between(first, date));
-                return item != null && item.optInt("employees") > 0;
-            }, date -> renderDailyPies(container, days, first, date), null);
-            int offset = (int) java.time.temporal.ChronoUnit.DAYS.between(first, selected);
-            JSONObject day = days.optJSONObject(offset);
-            JSONArray people = day == null ? null : day.optJSONArray("breakdown");
-            renderPie("Günlük Net Çalışma Payı", people, "netSeconds", "En çok net çalışan");
+            drawMonthCalendar(calendar, selected, days::containsKey,
+                date -> renderDailyPies(container, days, date), null, days::containsKey);
+            JSONArray people = days.get(selected).optJSONArray("breakdown");
+            renderPie("Günlük Mesai Payı", people, "workSeconds", "En uzun mesai");
             renderPie("Günlük Mola Payı", people, "breakSeconds", "En çok mola yapan");
         } finally { page = previous; }
+    }
+
+    private static long workSeconds(JSONObject row) {
+        return row.optLong("workSeconds", row.optLong("netSeconds") + row.optLong("breakSeconds"));
+    }
+
+    private static long pieSeconds(JSONObject row, String metric) {
+        return metric.equals("workSeconds") ? workSeconds(row) : row.optLong(metric);
     }
 
     private void renderPie(String title, JSONArray people, String metric, String leaderLabel) {
@@ -1919,11 +1981,11 @@ public final class MainActivity extends Activity {
         long total = 0;
         for (int index = 0; people != null && index < people.length(); index++) {
             JSONObject person = people.optJSONObject(index);
-            long seconds = person.optLong(metric);
+            long seconds = pieSeconds(person, metric);
             if (seconds > 0) { slices.add(person); total += seconds; }
         }
         if (total == 0) { note("Bu dönem için süre kaydı yok."); return; }
-        slices.sort((left, right) -> Long.compare(right.optLong(metric), left.optLong(metric)));
+        slices.sort((left, right) -> Long.compare(pieSeconds(right, metric), pieSeconds(left, metric)));
         long sum = total;
         View chart = new View(this) {
             private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -1933,7 +1995,7 @@ public final class MainActivity extends Activity {
                 float centerX = getWidth() / 2f, centerY = getHeight() / 2f;
                 float angle = -90f;
                 for (JSONObject person : slices) {
-                    float sweep = (float) (360.0 * person.optLong(metric) / sum);
+                    float sweep = (float) (360.0 * pieSeconds(person, metric) / sum);
                     paint.setColor(sliceColor(person.optInt("id")));
                     canvas.drawArc(centerX - radius, centerY - radius, centerX + radius, centerY + radius,
                         angle, sweep, true, paint);
@@ -1945,10 +2007,10 @@ public final class MainActivity extends Activity {
         page.addView(chart, new LinearLayout.LayoutParams(-1, dp(196)));
         JSONObject leader = slices.get(0);
         int tied = 0;
-        while (tied < slices.size() && slices.get(tied).optLong(metric) == leader.optLong(metric)) tied++;
+        while (tied < slices.size() && pieSeconds(slices.get(tied), metric) == pieSeconds(leader, metric)) tied++;
         note(leaderLabel + " · " + leader.optString("fullName")
             + (tied > 1 ? " ve aynı süreye sahip " + (tied - 1) + " çalışan" : "")
-            + " · " + hours(leader.optLong(metric)));
+            + " · " + hours(pieSeconds(leader, metric)));
         for (JSONObject person : slices) {
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -1957,7 +2019,7 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams marker = new LinearLayout.LayoutParams(dp(12), dp(12));
             marker.setMargins(0, 0, dp(8), 0);
             row.addView(color, marker);
-            long value = person.optLong(metric);
+            long value = pieSeconds(person, metric);
             String share = String.format(new java.util.Locale("tr", "TR"), "%%%.1f", 100.0 * value / sum);
             row.addView(text(person.optString("fullName") + " · " + hours(value) + " · " + share, 14, INK, false),
                 new LinearLayout.LayoutParams(0, -2, 1));
@@ -1969,9 +2031,10 @@ public final class MainActivity extends Activity {
         return Color.HSVToColor(new float[]{(float) ((employee * 137.508) % 360), .72f, .72f});
     }
 
-    private void chartRow(String label, String details, long net, long breaks, long maximum) {
+    private void chartRow(String label, String details, long work, long breaks, long maximum) {
+        long net = Math.max(0, work - breaks);
         add(text(label, 15, INK, true), 8, 1);
-        add(text(details + " · Net " + hours(net) + " · Mola " + hours(breaks), 13, MUTED, false), 0, 3);
+        add(text(details + " · Mesai " + hours(work) + " · Mola " + hours(breaks), 13, MUTED, false), 0, 3);
         LinearLayout bar = new LinearLayout(this);
         bar.setBackgroundColor(0xFFE8EFED);
         if (net > 0) { View segment = new View(this); segment.setBackgroundColor(GREEN);
