@@ -28,8 +28,10 @@ final class LocalSettings {
     String endpoint() { return prefs.getString("api", DEFAULT_API); }
     boolean tabletMode() { return prefs.getBoolean("tablet", false); }
     boolean physicalReader() { return prefs.getBoolean("physicalReader", false); }
-    void enableTablet(boolean physicalReader) {
-        prefs.edit().putBoolean("tablet", true).putBoolean("physicalReader", physicalReader).apply();
+    boolean tabletLandscape() { return prefs.getBoolean("tabletLandscape", false); }
+    void enableTablet(boolean physicalReader, boolean landscape) {
+        prefs.edit().putBoolean("tablet", true).putBoolean("physicalReader", physicalReader)
+            .putBoolean("tabletLandscape", landscape).apply();
     }
 
     org.json.JSONObject offlineRecords() throws Exception {
@@ -61,7 +63,7 @@ final class LocalSettings {
         prefs.edit().putString("requiredUpdate", saved.toString()).commit();
     }
 
-    void save(String endpoint, boolean tabletMode, boolean physicalReader) throws Exception {
+    void save(String endpoint, boolean tabletMode, boolean physicalReader, boolean landscape) throws Exception {
         URI uri = new URI(endpoint.trim());
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null ||
             (uri.getPath() != null && !uri.getPath().isEmpty() && !uri.getPath().equals("/")) ||
@@ -69,7 +71,8 @@ final class LocalSettings {
             throw new IllegalArgumentException("HTTPS adresi girin. Örnek " + DEFAULT_API);
         }
         String next = uri.getScheme() + "://" + uri.getRawAuthority();
-        SharedPreferences.Editor editor = prefs.edit().putString("api", next).remove("repo").putBoolean("tablet", tabletMode).putBoolean("physicalReader", physicalReader);
+        SharedPreferences.Editor editor = prefs.edit().putString("api", next).remove("repo").putBoolean("tablet", tabletMode)
+            .putBoolean("physicalReader", physicalReader).putBoolean("tabletLandscape", landscape);
         if (!next.equals(endpoint())) editor.remove("linkedDevice");
         editor.apply();
     }

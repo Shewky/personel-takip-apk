@@ -83,6 +83,7 @@ public final class MainActivity extends Activity {
     private String screen = "";
     private boolean busy;
     private CheckBox physicalReaderSetting;
+    private CheckBox tabletLandscapeSetting;
     private boolean visible;
     private String token = "";
     private boolean admin;
@@ -184,7 +185,7 @@ public final class MainActivity extends Activity {
     }
 
     private void applyTabletPolicy() {
-        int orientation = settings.tabletMode() ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        int orientation = settings.tabletMode() && settings.tabletLandscape() ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
         if (getRequestedOrientation() != orientation) setRequestedOrientation(orientation);
         try { TabletPolicy.apply(this, settings.tabletMode()); }
@@ -821,7 +822,7 @@ public final class MainActivity extends Activity {
             options.setCaptureActivity(TabletCaptureActivity.class);
             options.setOrientationLocked(false);
             Intent intent = options.createScanIntent(this);
-            intent.putExtra(TabletCaptureActivity.LANDSCAPE, settings.tabletMode());
+            intent.putExtra(TabletCaptureActivity.LANDSCAPE, settings.tabletMode() && settings.tabletLandscape());
             startActivityForResult(intent, request);
         } catch (Exception error) { message(errorText(error), true); }
     }
@@ -837,7 +838,8 @@ public final class MainActivity extends Activity {
         }
         try {
             settings.tabletKey(raw.substring(TABLET_KEY_PREFIX.length()));
-            settings.enableTablet(physicalReaderSetting != null && physicalReaderSetting.isChecked());
+            settings.enableTablet(physicalReaderSetting != null && physicalReaderSetting.isChecked(),
+                tabletLandscapeSetting != null && tabletLandscapeSetting.isChecked());
             token = ""; admin = false; mustChange = false;
             clearOffline();
             tablet();
@@ -1048,6 +1050,11 @@ public final class MainActivity extends Activity {
         physicalReader.setChecked(settings.physicalReader());
         physicalReaderSetting = physicalReader;
         add(physicalReader, 6, 8);
+        CheckBox landscape = new CheckBox(this);
+        landscape.setText("Tablet ekranını yatay kullan");
+        landscape.setChecked(settings.tabletLandscape());
+        tabletLandscapeSetting = landscape;
+        add(landscape, 6, 8);
         note("Mevcut tablet anahtarını korumak için kutuyu boş bırakın.");
         page = settingsPage;
         button("Ayarları Kaydet", true, () -> {
@@ -1056,7 +1063,7 @@ public final class MainActivity extends Activity {
                 String device = tabletMode.isChecked() ? value(key).trim() : "";
                 if (!device.isEmpty() && !isTabletKey(device))
                     throw new IllegalArgumentException("Tablet anahtarı geçersiz.");
-                settings.save(value(endpoint), tabletMode.isChecked(), physicalReader.isChecked());
+                settings.save(value(endpoint), tabletMode.isChecked(), physicalReader.isChecked(), landscape.isChecked());
                 if (!previous.equals(settings.endpoint())) {
                     token = ""; admin = false; mustChange = false;
                     clearOffline();
