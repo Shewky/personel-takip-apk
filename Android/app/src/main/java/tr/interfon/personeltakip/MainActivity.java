@@ -84,6 +84,9 @@ public final class MainActivity extends Activity {
     private boolean busy;
     private CheckBox physicalReaderSetting;
     private CheckBox tabletLandscapeSetting;
+    private CheckBox autoStartSetting;
+    private static final int SELECT_HOME = 126;
+    private static final int HOME_SETTINGS = 127;
     private boolean visible;
     private String token = "";
     private boolean admin;
@@ -157,7 +160,11 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (Intent.ACTION_MAIN.equals(intent.getAction())) checkUpdates(false);
+        if (Intent.ACTION_MAIN.equals(intent.getAction())) {
+            if (intent.hasCategory(Intent.CATEGORY_HOME) && settings.tabletMode()
+                    && !"tablet".equals(screen) && requiredUpdate == null) tablet();
+            checkUpdates(false);
+        }
     }
 
     @Override protected void onPause() {
@@ -184,12 +191,65 @@ public final class MainActivity extends Activity {
         moveTaskToBack(true);
     }
 
-    private void applyTabletPolicy() {
+    private boolean applyTabletPolicy() {
         int orientation = settings.tabletMode() && settings.tabletLandscape() ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
         if (getRequestedOrientation() != orientation) setRequestedOrientation(orientation);
-        try { TabletPolicy.apply(this, settings.tabletMode()); }
-        catch (RuntimeException error) { message("Android kiosk ilkesi uygulanamadı: " + errorText(error), true); }
+        try {
+            TabletPolicy.apply(this, settings.tabletMode(), settings.shouldStartAtHome(TabletPolicy.managed(this)));
+            return true;
+        } catch (RuntimeException error) {
+            message("Tablet ayarları uygulanamadı: " + errorText(error), true);
+            return false;
+        }
+    }
+
+    private void finishTabletSetup(String notice) {
+        if (!applyTabletPolicy()) return;
+        boolean owner = TabletPolicy.managed(this);
+        if (!settings.tabletMode() || !settings.autoStart(owner)) {
+            message(notice, false);
+            return;
+        }
+        if (!settings.hasTabletKey()) {
+            message("Otomatik başlatma için tablet anahtarını kaydedin.", true);
+            return;
+        }
+        if (owner || TabletPolicy.isDefaultHome(this)) {
+            message(notice + " Otomatik başlatma açık.", false);
+            return;
+        }
+        message(notice + " Ana ekran olarak Personel Takip’i seçin.", false);
+        try {
+            Intent select = TabletPolicy.homeSelection(this);
+            startActivityForResult(select, android.provider.Settings.ACTION_HOME_SETTINGS.equals(select.getAction())
+                ? HOME_SETTINGS : SELECT_HOME);
+        } catch (RuntimeException error) {
+            openHomeSettings();
+        }
+    }
+
+    private void openHomeSettings() {
+        try {
+            startActivityForResult(new Intent(android.provider.Settings.ACTION_HOME_SETTINGS), HOME_SETTINGS);
+        } catch (RuntimeException error) {
+            message("Android ayarlarından Varsayılan uygulamalar → Ana ekran → Personel Takip’i seçin.", true);
+        }
+    }
+
+    private void checkHomeSelection(int request) {
+        if (!settings.shouldStartAtHome(false)) return;
+        if (TabletPolicy.isDefaultHome(this)) {
+            message("Otomatik başlatma açık. Cihaz açıldığında okuyucu başlayacak.", false);
+            return;
+        }
+        message("Otomatik başlatma bekliyor. Ana ekran olarak Personel Takip’i seçin.", true);
+        if (request == SELECT_HOME && !isFinishing()) {
+            new AlertDialog.Builder(this).setTitle("Ana ekran seçimi tamamlanmadı")
+                .setMessage("Tablet kaydı tamamlandı. Otomatik başlatmak için Android ana ekran uygulaması olarak Personel Takip’i seçin.")
+                .setPositiveButton("Ana ekran ayarları", (d, which) -> openHomeSettings())
+                .setNegativeButton("Daha sonra", null).show();
+        }
     }
 
     private void startScreen() {
@@ -892,6 +952,7 @@ public final class MainActivity extends Activity {
             token = ""; mustChange = false; admin = false;
             clearOffline();
             if (returnToTablet) tablet(); else login();
+            if (removedKey && !applyTabletPolicy()) return;
             message(removedKey ? "API doğrulandı. Tablet eşleştirme anahtarını Ayarlar bölümüne girin." :
                 "API doğrulandı ve bağlantı kaydedildi.", false);
         }, false);
@@ -928,12 +989,12 @@ public final class MainActivity extends Activity {
         try {
             settings.tabletKey(raw.substring(TABLET_KEY_PREFIX.length()));
             settings.enableTablet(physicalReaderSetting != null && physicalReaderSetting.isChecked(),
-                tabletLandscapeSetting != null && tabletLandscapeSetting.isChecked());
+                tabletLandscapeSetting != null && tabletLandscapeSetting.isChecked(),
+                autoStartSetting == null ? settings.autoStart(TabletPolicy.managed(this)) : autoStartSetting.isChecked());
             token = ""; admin = false; mustChange = false;
             clearOffline();
             tablet();
-            applyTabletPolicy();
-            message("Tablet anahtarı kaydedildi.", false);
+            finishTabletSetup("Tablet anahtarı kaydedildi.");
         } catch (Exception error) { message(errorText(error), true); }
     }
 
@@ -973,6 +1034,10 @@ public final class MainActivity extends Activity {
         }
         if (requiredUpdate != null && request != Updates.INSTALL_PERMISSION) {
             showRequiredUpdate();
+            return;
+        }
+        if (request == SELECT_HOME || request == HOME_SETTINGS) {
+            checkHomeSelection(request);
             return;
         }
         if (request == OFFLINE_UNLOCK && result == RESULT_OK && requiredUpdate == null) {
@@ -1118,8 +1183,7 @@ public final class MainActivity extends Activity {
         EditText endpoint = field("Yerel API adresi", settings.endpoint(), TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         CheckBox tabletMode = new CheckBox(this);
         tabletMode.setText("Bu cihaz tablet okutucu olarak çalışsın");
-        if (!TabletPolicy.managed(this))
-            note("Tam kiosk ve yeniden açılış için tablet Android cihaz sahibi olarak hazırlanmalıdır.");
+        boolean owner = TabletPolicy.managed(this);
         tabletMode.setChecked(settings.tabletMode());
         add(tabletMode, 6, 8);
         LinearLayout settingsPage = page;
@@ -1130,6 +1194,16 @@ public final class MainActivity extends Activity {
         tabletMode.setOnCheckedChangeListener((view, enabled) ->
             credentials.setVisibility(enabled ? View.VISIBLE : View.GONE));
         page = credentials;
+        CheckBox autoStart = new CheckBox(this);
+        autoStart.setText("Cihaz açıldığında otomatik başlat");
+        autoStart.setChecked(settings.autoStart(owner));
+        autoStartSetting = autoStart;
+        add(autoStart, 4, 2);
+        note(owner ? "Tablet anahtarı kaydedildiğinde açılış ayarı uygulanır. Kiosk kilidi ayrı çalışır."
+            : "Kaydettikten sonra Android ana ekranı olarak Personel Takip’i seçin. Ana ekran tuşu da okuyucuyu açar.");
+        if (!owner && settings.shouldStartAtHome(false))
+            note(TabletPolicy.isDefaultHome(this) ? "Otomatik başlatma açık."
+                : "Ana ekran seçimi bekliyor. Tekrar denemek için Ayarları Kaydet’e dokunun.");
         scanButtons(SCAN_TABLET_KEY, false);
         EditText key = field("Yeni tablet anahtarı", "", PASS);
         CheckBox physicalReader = new CheckBox(this);
@@ -1150,7 +1224,7 @@ public final class MainActivity extends Activity {
                 String device = tabletMode.isChecked() ? value(key).trim() : "";
                 if (!device.isEmpty() && !isTabletKey(device))
                     throw new IllegalArgumentException("Tablet anahtarı geçersiz.");
-                settings.save(value(endpoint), tabletMode.isChecked(), physicalReader.isChecked(), landscape.isChecked());
+                settings.save(value(endpoint), tabletMode.isChecked(), physicalReader.isChecked(), landscape.isChecked(), autoStart.isChecked());
                 if (!previous.equals(settings.endpoint())) {
                     token = ""; admin = false; mustChange = false;
                     clearOffline();
@@ -1162,8 +1236,7 @@ public final class MainActivity extends Activity {
                     clearOffline();
                 } else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 startScreen();
-                applyTabletPolicy();
-                message("Ayarlar kaydedildi.", false);
+                finishTabletSetup("Ayarlar kaydedildi.");
             } catch (Exception error) { message(errorText(error), true); }
         });
         button("Güncellemeyi Kontrol Et", false, () -> checkUpdates(true));

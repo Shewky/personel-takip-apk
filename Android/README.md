@@ -10,6 +10,14 @@ Yerelde JDK 17, Android SDK 35 ve Gradle 8.11.1 ile çalıştırılabilir.
 
     gradle -p Android :app:assembleDebug
 
+## Cihaz açıldığında otomatik başlatma
+
+Ayarlar’da tablet okutucu modunu seçin. **Cihaz açıldığında otomatik başlat** seçeneğini tablet anahtarını okutmadan önce işaretleyin. Kayıtlı tablette yönetici girişi yaparak seçeneği açıp **Ayarları Kaydet** düğmesine basın. Yeni tablet anahtarı alanını boş bırakın.
+
+Normal tablette Android bir kez ana ekran seçimi ister. **Personel Takip** seçildiğinde yeniden başlatma sonrası ve Ana ekran tuşuyla okuyucu açılır. Seçim iptal edilirse kayıt korunur. Ayarları yeniden kaydederek seçimi tekrarlayabilirsiniz. İşletme tarafından yönetilen cihaz sahibi kurulumunda bu seçim otomatik yapılır. Android ekran kilidi kullanılıyorsa yeniden başlatma sonrasında kilidi açmak gerekebilir.
+
+Kapatmak için aynı işareti kaldırıp kaydedin. Android sorarsa önceki ana ekran uygulamanızı seçin. Tablet modundan çıkmak da otomatik açılışı kapatır.
+
 ## Fiziki okuyucuyla kurulum
 
 Kurulum ve tablet anahtarı düğmelerinin yanındaki **Fiziki okuyucu ile okut** seçeneği klavye modunda çalışan QR okuyucuları destekler. Açılan alana kodu okutun. Enter veya sayısal klavyedeki Enter otomatik onaylar. Okuyucu Enter göndermiyorsa **Onayla** düğmesini kullanın. Günlük personel okutma için tablet anahtarını okutmadan önce **Fiziki okuyucusu var** kutusunu işaretleyin.
@@ -45,7 +53,7 @@ Panelde personel girişi, parola değiştirme, mesai/mola QR işlemleri, kamera 
 ## İşletme tableti ve Android 0.1.5
 
 - Tablet anahtarını okutan Android cihaz doğrudan okuyucu moduna geçer. Sağ üst ayarlar simgesi için API üzerinden yönetici doğrulaması gerekir. Yönetici ayarlardaki tablet modunu kapatıp kaydederek normal ekrana dönebilir.
-- Tam ekran kilidi ve yeniden açılışta otomatik okuyucu için işletmeye ayrılmış tableti bir kez Android Cihaz Sahibi (Device Owner) olarak hazırlayın. Tablet başka bir kuruluş tarafından yönetiliyorsa önce mevcut yönetim durumunu kontrol edin. Android’in birincil kullanıcısında hesap veya mevcut cihaz sahibi varsa komut reddedilebilir. Cihazı sıfırlamak veri siler ve bu paket otomatik sıfırlama yapmaz.
+- Tam ekran kiosk kilidi için işletmeye ayrılmış tableti bir kez Android Cihaz Sahibi (Device Owner) olarak hazırlayın. Tablet başka bir kuruluş tarafından yönetiliyorsa önce mevcut yönetim durumunu kontrol edin. Android’in birincil kullanıcısında hesap veya mevcut cihaz sahibi varsa komut reddedilebilir. Cihazı sıfırlamak veri siler ve bu paket otomatik sıfırlama yapmaz.
 - Google Android SDK Platform Tools ve bir USB bağlantısıyla yalnızca bu tableti bağlayın. USB hata ayıklamayı açın, bilgisayar için yetki verin ve APK’yı yükleyin. Ardından tablet seri numarasını doğrulayıp komutu çalıştırın.
 
 ~~~sh
@@ -53,7 +61,7 @@ adb devices -l
 adb -s TABLET_SERI_NUMARASI shell dpm set-device-owner tr.interfon.personeltakip/.TabletPolicy
 ~~~
 
-- Başarıdan sonra uygulamayı tablette açın ve gerekirse cihaz anahtarıyla eşleştirin. Uygulama kendisini ana ekran ve kilitli uygulama olarak kaydeder. Bir defa yeniden başlatıp okutucunun otomatik açıldığını, Ana ekran ve Son kullanılanlar tuşlarının okutucudan çıkarmadığını kontrol edin. Ekran kilidi olan cihazlarda Android ilk açılışta kilit açılmasını isteyebilir. Pil tamamen bittiyse cihazın yeniden güç alıp Android’i başlatması gerekir.
+- Başarıdan sonra uygulamayı tablette açın ve gerekirse cihaz anahtarıyla eşleştirin. Uygulama kiosk kilidini etkinleştirir. Otomatik başlatma açıksa ana ekran olarak da kaydedilir. Bir defa yeniden başlatıp okutucunun otomatik açıldığını, Ana ekran ve Son kullanılanlar tuşlarının okutucudan çıkarmadığını kontrol edin. Ekran kilidi olan cihazlarda Android ilk açılışta kilit açılmasını isteyebilir. Pil tamamen bittiyse cihazın yeniden güç alıp Android’i başlatması gerekir.
 - Yönetilen işletme tabletinde dağıtım için yalnızca işletmenin kontrol ettiği özel APK imza anahtarını kullanın. Açık test anahtarıyla imzalanmış mevcut kurulumla farklı bir imza arasında yerinde APK güncellemesi yapılamaz.
 - Yeni Android sürümü görüldüğünde devam etmek için güncellenmesi gerekir. Son görülen zorunlu sürüm çevrimdışı da geçerlidir. İnternete erişilmeyen ve henüz zorunlu güncelleme görülmeyen bir açılışta son eşitlenen kayıtlar görüntülenebilir. Yönetilen tablet kurulumunu Android paket yükleyicisi arka planda tamamlar.
 - Personelin son mesai özeti ve son alınan kendi raporu cihazda şifreli saklanır. Çevrimdışı görünümün tarihi ekranda belirtilir. Uygulama yeniden açılışta oturum ekranına dönmüşse **Son Kayıtlarımı Çevrimdışı Aç** seçeneği telefonun ekran kilidini kullanır. Bu seçenek için personele ait kayıtların önce eşitlenmiş olması gerekir. **Oturumu Kapat** bu kopyayı siler.

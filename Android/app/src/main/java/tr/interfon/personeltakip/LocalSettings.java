@@ -29,9 +29,14 @@ final class LocalSettings {
     boolean tabletMode() { return prefs.getBoolean("tablet", false); }
     boolean physicalReader() { return prefs.getBoolean("physicalReader", false); }
     boolean tabletLandscape() { return prefs.getBoolean("tabletLandscape", false); }
-    void enableTablet(boolean physicalReader, boolean landscape) {
+    boolean autoStart(boolean managed) { return prefs.getBoolean("tabletAutoStart", managed); }
+    boolean hasTabletKey() { return prefs.contains("device"); }
+    boolean shouldStartAtHome(boolean managed) {
+        return tabletMode() && hasTabletKey() && autoStart(managed);
+    }
+    void enableTablet(boolean physicalReader, boolean landscape, boolean autoStart) {
         prefs.edit().putBoolean("tablet", true).putBoolean("physicalReader", physicalReader)
-            .putBoolean("tabletLandscape", landscape).apply();
+            .putBoolean("tabletLandscape", landscape).putBoolean("tabletAutoStart", autoStart).apply();
     }
 
     org.json.JSONObject offlineRecords() throws Exception {
@@ -63,7 +68,7 @@ final class LocalSettings {
         prefs.edit().putString("requiredUpdate", saved.toString()).commit();
     }
 
-    void save(String endpoint, boolean tabletMode, boolean physicalReader, boolean landscape) throws Exception {
+    void save(String endpoint, boolean tabletMode, boolean physicalReader, boolean landscape, boolean autoStart) throws Exception {
         URI uri = new URI(endpoint.trim());
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null ||
             (uri.getPath() != null && !uri.getPath().isEmpty() && !uri.getPath().equals("/")) ||
@@ -72,7 +77,8 @@ final class LocalSettings {
         }
         String next = uri.getScheme() + "://" + uri.getRawAuthority();
         SharedPreferences.Editor editor = prefs.edit().putString("api", next).remove("repo").putBoolean("tablet", tabletMode)
-            .putBoolean("physicalReader", physicalReader).putBoolean("tabletLandscape", landscape);
+            .putBoolean("physicalReader", physicalReader).putBoolean("tabletLandscape", landscape)
+            .putBoolean("tabletAutoStart", tabletMode && autoStart);
         if (!next.equals(endpoint())) editor.remove("linkedDevice");
         editor.apply();
     }
