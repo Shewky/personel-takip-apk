@@ -299,7 +299,7 @@ public final class MainActivity extends Activity {
         page.addView(view, layout);
     }
 
-    private void button(String label, boolean primary, Runnable callback) {
+    private Button makeButton(String label, boolean primary, Runnable callback) {
         Button b = new Button(this);
         b.setAllCaps(false);
         b.setText(label);
@@ -308,7 +308,96 @@ public final class MainActivity extends Activity {
         b.setTextColor(primary ? Color.WHITE : GREEN);
         b.setBackground(rounded(primary ? GREEN : 0xFFE0EEE9, 10));
         b.setOnClickListener(v -> callback.run());
-        add(b, 2, 6);
+        return b;
+    }
+
+    private void button(String label, boolean primary, Runnable callback) {
+        add(makeButton(label, primary, callback), 2, 6);
+    }
+
+    private void scanButtons(int request, boolean primary) {
+        boolean setup = request == SCAN_ENROLLMENT;
+        String label = setup ? "Kurulum QR Kodunu Okut" : "Tablet Anahtarı QR Kodunu Okut";
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setBaselineAligned(false);
+        Button camera = makeButton(label, primary, () -> {
+            if (setup) openEnrollment();
+            else if (settings.hasLinkedDevice())
+                openFrontQr(SCAN_TABLET_KEY, "Tablet anahtarı QR kodunu ön kameraya gösterin");
+            else message("Önce ana bilgisayardaki Kurulum QR Kodunu okutun.", true);
+        });
+        Button physical = makeButton("Fiziki okuyucu ile okut", false, () -> openReader(request));
+        physical.setContentDescription((setup ? "Kurulum" : "Tablet anahtarı") + " · Fiziki okuyucu ile okut");
+        for (Button button : new Button[]{camera, physical}) {
+            button.setTextSize(15);
+            button.setPadding(dp(6), dp(10), dp(6), dp(10));
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, -1, 1f);
+            if (button == physical) layout.leftMargin = dp(8);
+            row.addView(button, layout);
+        }
+        add(row, 2, 6);
+    }
+
+    private void openReader(int request) {
+        if (requiredUpdate != null) { showRequiredUpdate(); return; }
+        if (busy) { message("Önceki işlem tamamlanıyor.", false); return; }
+        boolean setup = request == SCAN_ENROLLMENT;
+        if (!setup && !settings.hasLinkedDevice()) {
+            message("Önce ana bilgisayardaki Kurulum QR Kodunu okutun.", true);
+            return;
+        }
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setHint("QR kodunu okutun");
+        input.setShowSoftInputOnFocus(false);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        input.setSaveEnabled(false);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(18), dp(8), dp(18), 0);
+        box.addView(input, -1, -2);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle(setup ? "Kurulum QR kodu" : "Tablet anahtarı")
+            .setMessage("Fiziki okuyucuyla okutun. Enter ile otomatik onaylanır.")
+            .setView(box).setNegativeButton("İptal", null).setPositiveButton("Onayla", null).create();
+        if (dialog.getWindow() != null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        Runnable confirm = () -> {
+            if (!dialog.isShowing() || !input.isEnabled()) return;
+            String code = input.getText().toString().trim();
+            input.getText().clear();
+            try {
+                if (code.isEmpty()) throw new IllegalArgumentException("Önce QR kodunu okutun.");
+                if (setup) Enrollment.parse(code);
+                else if (!isTabletKeyQr(code)) throw new IllegalArgumentException("Tablet anahtarı QR kodunu okutun.");
+            } catch (IllegalArgumentException e) {
+                input.setError(e.getMessage());
+                input.requestFocus();
+                return;
+            }
+            input.setEnabled(false);
+            dialog.dismiss();
+            if (requiredUpdate != null) { showRequiredUpdate(); return; }
+            if (setup) enrollFromQr(code);
+            else saveTabletKeyFromQr(code);
+        };
+        dialog.setOnKeyListener((d, key, event) -> {
+            if (key != KeyEvent.KEYCODE_ENTER && key != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) confirm.run();
+            return true;
+        });
+        input.setOnEditorActionListener((v, action, event) -> {
+            if (event != null && event.getKeyCode() != KeyEvent.KEYCODE_ENTER
+                    && event.getKeyCode() != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+            if (event == null || event.getAction() == KeyEvent.ACTION_DOWN) confirm.run();
+            return true;
+        });
+        dialog.setOnDismissListener(d -> input.getText().clear());
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> confirm.run());
+        input.requestFocus();
     }
 
     private EditText field(String label, String initial, int type) {
@@ -409,8 +498,8 @@ public final class MainActivity extends Activity {
     private void login() {
         screen("login", "Personel Takip", null, true);
         if (!settings.hasLinkedDevice()) {
-            note("İlk kurulum için işletme ana bilgisayarını kullanarak “Cihaz Bağla” seçeneğiyle aşağıdaki buton yardımıyla QR kodu okutunuz.");
-            button("Kurulum QR Kodunu Okut", true, this::openEnrollment);
+            note("İlk kurulum için işletme ana bilgisayarını kullanarak “Cihaz Bağla” seçeneğiyle QR kodunu kamerayla veya fiziki okuyucuyla okutun.");
+            scanButtons(SCAN_ENROLLMENT, true);
         }
         heading("Hesabınıza giriş yapın");
         EditText user = field("Kullanıcı adı", "", TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -704,7 +793,7 @@ public final class MainActivity extends Activity {
         screen("tablet", "Tablet Okutucu", settings.tabletMode() ? null : this::startScreen, true);
         if (settings.tabletMode()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         heading("Personel QR kodu");
-        if (!settings.hasLinkedDevice()) button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
+        if (!settings.hasLinkedDevice()) scanButtons(SCAN_ENROLLMENT, false);
         if (settings.tabletMode() && settings.physicalReader()) {
             note("Giriş, çıkış veya mola QR kodunu fiziki okuyucuyla okutun.");
             tabletReaderInput();
@@ -832,7 +921,7 @@ public final class MainActivity extends Activity {
             message("Önce ana bilgisayardaki Kurulum QR Kodunu okutun.", true);
             return;
         }
-        if (!raw.startsWith(TABLET_KEY_PREFIX) || !isTabletKey(raw.substring(TABLET_KEY_PREFIX.length()))) {
+        if (!isTabletKeyQr(raw)) {
             message("Yöneticinin oluşturduğu tablet anahtarı QR kodunu okutun.", true);
             return;
         }
@@ -846,6 +935,10 @@ public final class MainActivity extends Activity {
             applyTabletPolicy();
             message("Tablet anahtarı kaydedildi.", false);
         } catch (Exception error) { message(errorText(error), true); }
+    }
+
+    private static boolean isTabletKeyQr(String raw) {
+        return raw.startsWith(TABLET_KEY_PREFIX) && isTabletKey(raw.substring(TABLET_KEY_PREFIX.length()));
     }
 
     private static boolean isTabletKey(String key) {
@@ -1021,7 +1114,7 @@ public final class MainActivity extends Activity {
         heading("API bağlantısı");
         note(settings.hasCertificate() ? "Sertifika kayıtlı. Bağlantıyı yenilemek için HTA kurulum QR kodunu okutun." :
             "İlk kurulum için HTA içinde Ayarlar → Cihaz Bağla menüsünü açıp QR kodunu okutun.");
-        button("Kurulum QR Kodunu Okut", false, this::openEnrollment);
+        scanButtons(SCAN_ENROLLMENT, false);
         EditText endpoint = field("Yerel API adresi", settings.endpoint(), TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         CheckBox tabletMode = new CheckBox(this);
         tabletMode.setText("Bu cihaz tablet okutucu olarak çalışsın");
@@ -1037,13 +1130,7 @@ public final class MainActivity extends Activity {
         tabletMode.setOnCheckedChangeListener((view, enabled) ->
             credentials.setVisibility(enabled ? View.VISIBLE : View.GONE));
         page = credentials;
-        button("Tablet Anahtarı QR Kodunu Okut", false, () -> {
-            if (!settings.hasLinkedDevice()) {
-                message("Önce ana bilgisayardaki Kurulum QR Kodunu okutun.", true);
-                return;
-            }
-            openFrontQr(SCAN_TABLET_KEY, "Tablet anahtarı QR kodunu ön kameraya gösterin");
-        });
+        scanButtons(SCAN_TABLET_KEY, false);
         EditText key = field("Yeni tablet anahtarı", "", PASS);
         CheckBox physicalReader = new CheckBox(this);
         physicalReader.setText("Fiziki okuyucusu var");
@@ -1516,7 +1603,7 @@ public final class MainActivity extends Activity {
         qr.setMaxHeight(dp(280));
         qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Tablet anahtarı")
-            .setMessage("Tablette Ayarlar → Tablet Anahtarı QR Kodunu Okut düğmesine basın ve kodu ön kameraya gösterin.")
+            .setMessage("Tablette Ayarlar bölümünden tablet anahtarını kamerayla veya fiziki okuyucuyla okutun.")
             .setView(qr)
             .setPositiveButton("Anahtarı Kopyala", (window, which) -> {
                 ClipboardManager clip = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);

@@ -10,6 +10,10 @@ Yerelde JDK 17, Android SDK 35 ve Gradle 8.11.1 ile çalıştırılabilir.
 
     gradle -p Android :app:assembleDebug
 
+## Fiziki okuyucuyla kurulum
+
+Kurulum ve tablet anahtarı düğmelerinin yanındaki **Fiziki okuyucu ile okut** seçeneği klavye modunda çalışan QR okuyucuları destekler. Açılan alana kodu okutun. Enter veya sayısal klavyedeki Enter otomatik onaylar. Okuyucu Enter göndermiyorsa **Onayla** düğmesini kullanın. Günlük personel okutma için tablet anahtarını okutmadan önce **Fiziki okuyucusu var** kutusunu işaretleyin.
+
 ## Telefon ve tablet kurulumu
 
 1. Windows HTA içinde **Ayarlar → Cihaz Bağla** düğmesine basın ve doğru ağ adresini seçin. Telefon veya tablet aynı yerel ağdayken Android uygulamasında **Kurulum QR Kodunu Okut** düğmesine basın. Uygulama API adresini kaydeder ve Windows PC üzerinden aldığı HTTPS sertifikasını QR kodundaki SHA-256 parmak izi ile doğrular. Aynı sertifikayla adres değişirse önceden kayıtlı tablet anahtarı korunur. Sertifika değişirse cihazın tablet anahtarını tekrar girin.
