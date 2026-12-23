@@ -311,7 +311,13 @@ public final class MainActivity extends Activity {
         status.setPadding(dp(18), dp(9), dp(18), dp(11));
         status.setVisibility(View.GONE);
         root.addView(status);
+        boolean reader = isReaderHome();
+        if (reader) root.addView(readerFooter(), new LinearLayout.LayoutParams(-1, -2));
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
+            (reader ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN :
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED));
         setContentView(root);
+        if (reader) root.post(this::hideReaderKeyboard);
         root.requestApplyInsets();
     }
 
@@ -849,6 +855,51 @@ public final class MainActivity extends Activity {
         return true;
     }
 
+    private boolean isReaderHome() {
+        return "tablet".equals(screen) && settings != null && settings.tabletMode();
+    }
+
+    private LinearLayout readerFooter() {
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        footer.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        footer.setPadding(dp(8), dp(4), dp(16), dp(12));
+        TextView label = text("PersonelTakip v" + BuildConfig.VERSION_NAME + "  ·  İnterfon Teknoloji", 14, MUTED, false);
+        label.setGravity(Gravity.RIGHT);
+        label.setMaxLines(2);
+        label.setAutoSizeTextTypeUniformWithConfiguration(11, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        footer.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.interfon_logo);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(50), dp(24));
+        size.leftMargin = dp(8);
+        footer.addView(logo, size);
+        return footer;
+    }
+
+    private void hideReaderKeyboard() {
+        if (!isReaderHome() || isFinishing() || isDestroyed()) return;
+        View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= 30 && decor.getWindowInsetsController() != null)
+            decor.getWindowInsetsController().hide(WindowInsets.Type.ime());
+        else {
+            android.view.inputmethod.InputMethodManager keyboard =
+                getSystemService(android.view.inputmethod.InputMethodManager.class);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(decor.getWindowToken(), 0);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && isReaderHome()) {
+            hideReaderKeyboard();
+            handler.postDelayed(this::hideReaderKeyboard, 200);
+        }
+    }
+
     private void tablet() {
         screen("tablet", "Tablet Okutucu", settings.tabletMode() ? null : this::startScreen, true);
         if (settings.tabletMode()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -894,7 +945,11 @@ public final class MainActivity extends Activity {
             return true;
         });
         reader.setOnKeyListener((view, key, event) -> key == KeyEvent.KEYCODE_TAB);
+        reader.setOnFocusChangeListener((v, focused) -> {
+            if (focused) v.post(this::hideReaderKeyboard);
+        });
         reader.requestFocus();
+        reader.post(this::hideReaderKeyboard);
     }
 
     private void submitTabletCode(String code) {
