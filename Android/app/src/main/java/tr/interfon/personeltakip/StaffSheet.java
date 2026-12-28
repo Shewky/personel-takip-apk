@@ -10,11 +10,19 @@ import org.xml.sax.helpers.DefaultHandler;
 
 final class StaffSheet {
     static final class Person {
-        final String name, duty, login;
-        Person(String name,String duty) {
+        final String name, duty, login, tc;
+        Person(String name,String duty,String tc) {
+            this.tc=tc.replaceFirst("[.]0+$","");
             this.name=name; this.duty=duty;
             login=normalize(name);
         }
+    }
+    static boolean valid(String tc) {
+        if(!tc.matches("[1-9][0-9]{10}"))return false;
+        int odd=0,even=0;
+        for(int i=0;i<9;i++)if(i%2==0)odd+=tc.charAt(i)-48;else even+=tc.charAt(i)-48;
+        int tenth=(odd*7-even+40)%10;
+        return tenth==tc.charAt(9)-48 && (odd+even+tenth)%10==tc.charAt(10)-48;
     }
     static String normalize(String value) {
         return Normalizer.normalize(value.replace('ı','i').replace('İ','i').toLowerCase(Locale.ROOT),
@@ -45,7 +53,7 @@ final class StaffSheet {
         Rows rows=new Rows();
         if(strings!=null) read(strings,rows);
         read(sheet,rows);
-        if(rows.people.isEmpty()) throw new IOException("Personel Adı ve Görevi başlıkları ile personel satırlarını kontrol edin.");
+        if(rows.people.isEmpty()) throw new IOException("Personel Adı, Tc No ve Görevi başlıkları ile personel satırlarını kontrol edin.");
         return rows.people;
     }
     static void read(byte[] xml,Rows handler) throws Exception {
@@ -60,7 +68,7 @@ final class StaffSheet {
         final List<String> pool=new ArrayList<>();
         final List<Person> people=new ArrayList<>();
         final Map<String,String> data=new HashMap<>();
-        String name,duty,col,type;
+        String name,duty,tc,col,type;
         boolean capture;
         final StringBuilder b=new StringBuilder();
         public InputSource resolveEntity(String a,String b)throws SAXException{throw new SAXException("Dış kaynak desteklenmiyor.");}
@@ -84,18 +92,19 @@ final class StaffSheet {
             }
             if(!s.equals("row"))return;
             if(name==null){
-                String x=null,y=null;
+                String x=null,y=null,z=null;
                 for(String key:data.keySet()){
                     String v=normalize(data.get(key));
                     if(v.equals("personeladi")) x=key;
+                    if(v.equals("tcno")||v.equals("tckimlikno")) z=key;
                     if(v.equals("gorevi")) y=key;
                 }
-                if(x!=null&&y!=null){ name=x;duty=y; }
+                if(x!=null&&y!=null&&z!=null){ tc=z;name=x;duty=y; }
                 return;
             }
             String text=data.getOrDefault(name,"").trim();
             if(text.isEmpty()||normalize(text).equals("personeladi"))return;
-            Person item=new Person(text,data.getOrDefault(duty,"").trim());
+            Person item=new Person(text,data.getOrDefault(duty,"").trim(),data.getOrDefault(tc,"").trim());
             if(item.login.isEmpty()||item.login.length()>80||text.length()>150||item.duty.length()>120)
                 throw new SAXException("Geçersiz personel satırı: "+text);
             if(people.size()>=250)throw new SAXException("Bir dosyada en fazla 250 personel seçin.");

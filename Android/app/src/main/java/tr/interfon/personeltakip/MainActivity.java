@@ -94,6 +94,7 @@ public final class MainActivity extends Activity {
         screen("import","Oluşturulacak hesaplar",this::employees,false);
         note("Geçici parola 0 · İlk girişte değiştirilir. Boş tarihlerde aktarım günü kullanılır.");
         java.util.List<CheckBox> items=new java.util.ArrayList<>();
+        java.util.List<EditText> numbers=new java.util.ArrayList<>();
         java.util.List<Button> dates=new java.util.ArrayList<>();
         LocalDate[] selected=new LocalDate[list.size()];
         Button common=makeButton("Ortak işe giriş tarihi seç",false,()->{
@@ -130,13 +131,18 @@ public final class MainActivity extends Activity {
             line.addView(include,new LinearLayout.LayoutParams(0,-2,1));
             line.addView(date,new LinearLayout.LayoutParams(dp(116),-2));
             add(line,5,6);
+            EditText tc=field("TC No",p.tc,NUM);
+            if(!StaffSheet.valid(p.tc))tc.setError("TC No eksik veya geçersiz");
+            numbers.add(tc);
         }
         button("İşaretli hesapları oluştur",true,()->{
             JSONArray rows=new JSONArray();
             try{
                 for(int i=0;i<list.size();i++)if(items.get(i).isChecked()){
                     StaffSheet.Person p=list.get(i);
-                    rows.put(ApiClient.json("fullName",p.name,"duty",p.duty,"hireDate",selected[i]==null?JSONObject.NULL:selected[i].toString()));
+                    String tc=value(numbers.get(i)).trim();
+                    if(!StaffSheet.valid(tc)){numbers.get(i).requestFocus();numbers.get(i).setError("TC No geçersiz");message(p.name+" için TC No düzeltin.",true);return;}
+                    rows.put(ApiClient.json("tcNo",tc,"fullName",p.name,"duty",p.duty,"hireDate",selected[i]==null?JSONObject.NULL:selected[i].toString()));
                 }
             }catch(Exception e){message(errorText(e),true);return;}
             if(rows.length()==0){message("En az bir hesap seçin.",true);return;}
@@ -1594,6 +1600,7 @@ public final class MainActivity extends Activity {
         if(canManageAdmins)screenHeader.addView(small("⇧","Excel’den personel yükle",this::pickStaff),
             new LinearLayout.LayoutParams(dp(50),dp(46)));
 
+        button("Günlük Mesai Cetveli",false,()->sheet(null,LocalDate.now(TURKEY),1));
         CheckBox filter = new CheckBox(this);
         filter.setText("Pasif kullanıcıları gör");
         filter.setChecked(includeInactive);
@@ -1654,7 +1661,7 @@ public final class MainActivity extends Activity {
                 boolean active = row.optBoolean("active"), online = active && row.optBoolean("online");
                 String permission = "ADMIN".equals(role) ? "Yönetici" : "PERSONEL".equals(role) ? "Personel" : "Hesap yok";
                 String username = row.isNull("username") ? "" : row.optString("username");
-                LinearLayout person = card(name + employeeActivity(row), "Personel no " + row.optString("employeeNumber")
+                LinearLayout person = card(name + employeeActivity(row), "TC No " + row.optString("employeeNumber")
                     + " · " + permission + (username.isEmpty() ? "" : " · " + username) + (active ? "" : " · Pasif"));
                 if (!row.isNull("duty")) person.addView(text("Görev · " + row.optString("duty"), 14, INK, false));
                 if (!row.isNull("upcomingLeaveDate")) person.addView(text("Yaklaşan izin · " +
@@ -1679,6 +1686,19 @@ public final class MainActivity extends Activity {
         if(canManageAdmins){
             labels.add("İşe giriş tarihini düzenle · "+DATE_LABEL.format(LocalDate.parse(row.optString("hireDate"))));
             actions.add(()->hireDate(id,row));
+            labels.add("TC No düzenle");
+            actions.add(()->{
+                EditText tc=new EditText(this);tc.setInputType(NUM);tc.setHint("11 haneli TC No");
+                tc.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(11)});
+                tc.setText(row.optString("employeeNumber"));tc.selectAll();
+                AlertDialog dlg=new AlertDialog.Builder(this).setTitle("TC No düzenle").setView(tc)
+                    .setNegativeButton("Vazgeç",null).setPositiveButton("Kaydet",null).show();
+                dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                    String t=value(tc).trim();
+                    if(!StaffSheet.valid(t)){tc.setError("Geçerli 11 haneli TC No girin.");return;}
+                    dlg.dismiss();manageEmployee(id,"tc","tcNo",t);
+                });
+            });
         }
         labels.add("Görevi Düzenle");
         actions.add(() -> {
@@ -1758,7 +1778,8 @@ public final class MainActivity extends Activity {
     }
     private void createEmployee() {
         screen("newEmployee", "Kullanıcı Oluştur", this::home, false);
-        EditText number = field("Personel numarası", "", TEXT);
+        EditText number = field("TC No", "", NUM);
+        number.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(11)});
         EditText name = field("Ad soyad", "", TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         EditText duty = field("Görev", "", TEXT);
         CheckBox permit=new CheckBox(this);
@@ -1782,6 +1803,7 @@ public final class MainActivity extends Activity {
         }
         button("Kullanıcıyı Kaydet", true, () -> {
             try {
+                if(!StaffSheet.valid(value(number).trim())){number.setError("Geçerli 11 haneli TC No girin.");number.requestFocus();return;}
                 JSONObject body = ApiClient.json("employeeNumber", value(number).trim(), "fullName", value(name).trim(),
                     "hireDate", LocalDate.parse(value(date).trim()).toString(), "username", value(username).trim(),
                     "temporaryPassword", value(temporary), "role", adminRole.isChecked() ? "ADMIN" : "PERSONEL",
