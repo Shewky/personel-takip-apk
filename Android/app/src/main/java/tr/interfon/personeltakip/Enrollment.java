@@ -65,7 +65,7 @@ final class Enrollment {
         return true;
     }
 
-    X509Certificate fetchCertificate() throws Exception {
+    X509Certificate fetchCertificate(android.net.Network network) throws Exception {
         X509TrustManager trust = new X509TrustManager() {
             @Override public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
                 throw new CertificateException("İstemci sertifikası beklenmiyor.");
@@ -81,11 +81,11 @@ final class Enrollment {
         SSLContext tls = SSLContext.getInstance("TLS");
         tls.init(null, new X509TrustManager[] { trust }, null);
 
-        HttpsURLConnection c = (HttpsURLConnection) new URI(endpoint + "/health").toURL().openConnection();
+        HttpsURLConnection c = ServerRoute.open(new URI(endpoint + "/health").toURL(), network);
         try {
             c.setSSLSocketFactory(tls.getSocketFactory());
             c.setConnectTimeout(8000);
-            c.setReadTimeout(8000);
+            c.setReadTimeout(25000);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept", "application/json");
             int response = c.getResponseCode();

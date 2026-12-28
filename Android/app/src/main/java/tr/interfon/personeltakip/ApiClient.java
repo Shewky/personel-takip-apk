@@ -26,11 +26,16 @@ final class ApiClient {
         return new JSONArray(request("GET", path, null, bearer));
     }
 
+    private HttpsURLConnection open(String path) throws Exception {
+        URL url = new URL(settings.endpoint() + path);
+        return ServerRoute.open(url, ServerRoute.choose(settings.networks,url.getHost()));
+    }
+
     private String request(String method, String path, JSONObject body, String bearer) throws Exception {
-        HttpsURLConnection c = (HttpsURLConnection) new URL(settings.endpoint() + path).openConnection();
+        HttpsURLConnection c = open(path);
         try {
             c.setConnectTimeout(8000);
-            c.setReadTimeout(path.equals("/v1/admin/import")?180000:12000);
+            c.setReadTimeout(path.equals("/v1/admin/import")?180000:25000);
             c.setInstanceFollowRedirects(false);
             c.setRequestMethod(method);
             c.setRequestProperty("Accept", "application/json");
@@ -61,7 +66,7 @@ final class ApiClient {
     }
 
     byte[] download(String path, String bearer) throws Exception {
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(settings.endpoint() + path).openConnection();
+        HttpsURLConnection connection = open(path);
         try {
             connection.setConnectTimeout(8000);
             connection.setReadTimeout(25000);
@@ -76,11 +81,11 @@ final class ApiClient {
         } finally { connection.disconnect(); }
     }
 
-    static String link(Enrollment device, X509Certificate certificate, String model, String previous) throws Exception {
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(device.endpoint + "/v1/devices/link").openConnection();
+    static String link(Enrollment device, X509Certificate certificate, String model, String previous, android.net.Network network) throws Exception {
+        HttpsURLConnection connection = ServerRoute.open(new URL(device.endpoint + "/v1/devices/link"), network);
         try {
             connection.setConnectTimeout(8000);
-            connection.setReadTimeout(10000);
+            connection.setReadTimeout(30000);
             connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
@@ -89,12 +94,16 @@ final class ApiClient {
             if (!previous.isEmpty()) connection.setRequestProperty("X-Personel-Device", previous);
             byte[] bytes = json("ticket", device.ticket, "platform", "android", "model", model)
                 .toString().getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(bytes.length);
             try (OutputStream stream = connection.getOutputStream()) { stream.write(bytes); }
             int code = connection.getResponseCode();
             if (code != 200) {
                 String result = read(connection.getErrorStream(), 16384);
-                throw new Failure(code, result.isEmpty() ? "Cihaz bağlanamadı." :
-                    new JSONObject(result).optString("error", "Cihaz bağlanamadı."));
+                String reason = code==429 ? "Çok fazla deneme yapıldı. Biraz bekleyip yeni QR kodu alın." :
+                    "Cihaz bağlanamadı (HTTP " + code + ").";
+                try { if (!result.isEmpty()) reason = new JSONObject(result).optString("error", reason); }
+                catch (org.json.JSONException ignored) {}
+                throw new Failure(code, reason);
             }
             return new JSONObject(read(connection.getInputStream(), 16384)).getString("deviceSecret");
         } finally { connection.disconnect(); }

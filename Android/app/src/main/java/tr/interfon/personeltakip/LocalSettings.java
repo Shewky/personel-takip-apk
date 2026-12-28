@@ -20,8 +20,10 @@ final class LocalSettings {
     static final String DEFAULT_API = "https://192.168.1.254:8443";
     private static final String KEY_ALIAS = "personel-tablet-key";
     private final SharedPreferences prefs;
+    final android.net.ConnectivityManager networks;
 
     LocalSettings(Context context) {
+        networks = context.getSystemService(android.net.ConnectivityManager.class);
         prefs = context.getSharedPreferences("personel", Context.MODE_PRIVATE);
     }
 

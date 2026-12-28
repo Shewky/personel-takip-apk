@@ -750,11 +750,8 @@ public final class MainActivity extends Activity {
     }
 
     private String errorText(Exception error) {
-        if (error instanceof SSLException || error instanceof java.security.cert.CertificateException)
-            return "HTTPS doğrulanamadı. HTA içinde Ayarlar → Cihaz Bağla menüsünden güncel kurulum QR kodunu okutun.";
-        if (error instanceof java.net.SocketTimeoutException || error instanceof java.net.ConnectException ||
-            error instanceof java.net.UnknownHostException)
-            return "API’ye ulaşılamadı. Tablet veya telefonun işletme ağına bağlı olduğunu kontrol edin.";
+        String detail = ServerRoute.failure(error, "Kayıtlı sunucu", settings.endpoint());
+        if (detail != null) return detail;
         return error.getMessage() == null ? "İşlem tamamlanamadı." : error.getMessage();
     }
 
@@ -795,6 +792,11 @@ public final class MainActivity extends Activity {
                 }
                 if (mustChange) password(); else home();
             }, false);
+        });
+        if (settings.hasLinkedDevice()) button("Cihazı yeniden bağla", false, () -> {
+            if (busy) return;
+            pass.setText("");
+            reconnect(this::login);
         });
         if (offline.has("work") || offline.has("report"))
             button("Son Kayıtlarımı Çevrimdışı Aç", false, this::unlockOffline);
@@ -1222,8 +1224,11 @@ public final class MainActivity extends Activity {
     private void connectEnrollment(Enrollment enrollment) {
         boolean returnToTablet = screen.equals("tablet") || settings.tabletMode();
         task("API sertifikası doğrulanıyor…", () -> {
+            String stage = "QR sunucusu · API kontrolü";
             try {
-                java.security.cert.X509Certificate certificate = enrollment.fetchCertificate();
+                android.net.Network route = ServerRoute.choose(settings.networks, new java.net.URL(enrollment.endpoint).getHost());
+                java.security.cert.X509Certificate certificate = enrollment.fetchCertificate(route);
+                stage = "QR sunucusu · Cihaz kaydı";
                 String model = (Build.MANUFACTURER + " " + Build.MODEL).trim();
                 String previous = "";
                 if (enrollment.endpoint.equals(settings.endpoint())) {
@@ -1231,11 +1236,17 @@ public final class MainActivity extends Activity {
                         if (enrollment.matchesCertificate(settings.certificate())) previous = settings.linkedDevice();
                     } catch (Exception ignored) { /* Link as a new device. */ }
                 }
-                String secret = ApiClient.link(enrollment, certificate, model.substring(0, Math.min(150, model.length())), previous);
+                String secret = ApiClient.link(enrollment, certificate, model.substring(0, Math.min(150, model.length())), previous, route);
+                stage = "Cihaz ayarlarını kaydetme";
                 return settings.enroll(enrollment.endpoint, certificate, secret);
             }
-            catch (SSLException error) {
-                throw new java.io.IOException("HTTPS doğrulanamadı. HTA içindeki güncel kurulum QR kodunu okutun.", error);
+            catch (Exception error) {
+                String detail = ServerRoute.failure(error, stage, enrollment.endpoint);
+                if (detail == null) detail = stage + " · " + enrollment.endpoint + "\n" +
+                    (error.getMessage()==null ? "İşlem tamamlanamadı." : error.getMessage());
+                if (error instanceof java.net.SocketTimeoutException && stage.endsWith("Cihaz kaydı"))
+                    detail += " HTA’dan yeni bir QR kodu alıp tekrar deneyin.";
+                throw new java.io.IOException(detail, error);
             }
         }, removedKey -> {
             token = ""; mustChange = false; admin = false;
@@ -1477,10 +1488,21 @@ public final class MainActivity extends Activity {
         button("Cihazı bağla", false, () -> {
             if (busy) { message("Önceki işlem tamamlanıyor.", false); return; }
             pass.setText("");
-            screen("reconnect", "Cihazı bağla", () -> { if (!busy) openAdminSettings(); }, false);
-            note("Ana bilgisayarda HTA → Ayarlar → Cihaz Bağla ekranını açın. Yeni sunucunun kurulum QR kodunu okutun.");
-            scanButtons(SCAN_ENROLLMENT, true);
+            reconnect(this::openAdminSettings);
         });
+    }
+
+    private void reconnect(Runnable back) {
+        screen("reconnect", "Cihazı bağla", () -> { if (!busy) back.run(); }, false);
+        note("Kayıtlı sunucu · " + settings.endpoint());
+        note("HTA → Ayarlar → Cihaz Bağla ekranından bu cihaz için yeni bir kurulum QR kodu oluşturun. Kod tek kullanımlıktır.");
+        scanButtons(SCAN_ENROLLMENT, true);
+        button("Kayıtlı bağlantıyı test et", false, () -> task("Bağlantı kontrol ediliyor…", () -> {
+            if (!"ready".equals(api.object("GET","/health",null,"").optString("status")))
+                throw new IllegalStateException("API hazır değil.");
+            return api.object("GET","/v1/devices/status",null,"").optBoolean("linked");
+        }, linked -> message(linked ? "API erişilebilir. Cihaz kaydı geçerli." :
+            "API erişilebilir. Cihaz kaydı geçersiz. Yeni bir kurulum QR kodu okutun.", !linked), false));
     }
 
     private void configuration() {
