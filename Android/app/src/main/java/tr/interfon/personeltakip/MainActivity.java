@@ -1202,12 +1202,35 @@ public final class MainActivity extends Activity {
         final Enrollment enrollment;
         try { enrollment = Enrollment.parse(raw); }
         catch (IllegalArgumentException error) { message(error.getMessage(), true); return; }
+        if (settings.tabletMode() && ("reconnect".equals(screen) || "adminSettings".equals(screen))) {
+            boolean same = false;
+            try { same = enrollment.matchesCertificate(settings.certificate()); }
+            catch (Exception ignored) { /* A damaged certificate also requires a new pairing. */ }
+            String warning = !settings.hasTabletKey() ? "Bağlantıdan sonra tablet anahtarını kaydedin."
+                : same ? "Mevcut tablet anahtarı korunacak."
+                : "Sunucu sertifikası değişmiş. Bağlantı başarılı olursa eski tablet anahtarı kaldırılacak. Yeni sunucuda yönetici girişi yapıp tablet anahtarını tekrar okutmanız gerekecek.";
+            new AlertDialog.Builder(this).setTitle("Cihazı bağla")
+                .setMessage("Yeni sunucu\n" + enrollment.endpoint + "\n\n" + warning
+                    + "\n\nYalnızca kendi bilgisayarınızdaki HTA kodunu okuttuysanız devam edin.")
+                .setNegativeButton("Vazgeç", null)
+                .setPositiveButton("Bağla", (d, which) -> connectEnrollment(enrollment)).show();
+            return;
+        }
+        connectEnrollment(enrollment);
+    }
+
+    private void connectEnrollment(Enrollment enrollment) {
         boolean returnToTablet = screen.equals("tablet") || settings.tabletMode();
         task("API sertifikası doğrulanıyor…", () -> {
             try {
                 java.security.cert.X509Certificate certificate = enrollment.fetchCertificate();
                 String model = (Build.MANUFACTURER + " " + Build.MODEL).trim();
-                String previous = enrollment.endpoint.equals(settings.endpoint()) ? settings.linkedDevice() : "";
+                String previous = "";
+                if (enrollment.endpoint.equals(settings.endpoint())) {
+                    try {
+                        if (enrollment.matchesCertificate(settings.certificate())) previous = settings.linkedDevice();
+                    } catch (Exception ignored) { /* Link as a new device. */ }
+                }
                 String secret = ApiClient.link(enrollment, certificate, model.substring(0, Math.min(150, model.length())), previous);
                 return settings.enroll(enrollment.endpoint, certificate, secret);
             }
@@ -1217,6 +1240,12 @@ public final class MainActivity extends Activity {
         }, removedKey -> {
             token = ""; mustChange = false; admin = false;
             clearOffline();
+            if (returnToTablet && !settings.hasTabletKey()) {
+                openAdminSettings();
+                if (removedKey && !applyTabletPolicy()) return;
+                message("Cihaz bağlandı. Yönetici girişi yapıp Tablet Anahtarı QR Kodunu Okut seçeneğini kullanın.", false);
+                return;
+            }
             if (returnToTablet) tablet(); else login();
             if (removedKey && !applyTabletPolicy()) return;
             message(removedKey ? "API doğrulandı. Tablet eşleştirme anahtarını Ayarlar bölümüne girin." :
@@ -1426,6 +1455,7 @@ public final class MainActivity extends Activity {
         if (requiredUpdate != null) { showRequiredUpdate(); return; }
         if (!settings.tabletMode()) { configuration(); return; }
         screen("adminSettings", "Yönetici Girişi", this::startScreen, false);
+        note("Bağlı sunucu · " + settings.endpoint());
         EditText user = field("Yönetici kullanıcı adı", "", TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         EditText pass = field("Yönetici parolası", "", PASS);
         button("Ayarları Aç", true, () -> {
@@ -1443,6 +1473,13 @@ public final class MainActivity extends Activity {
                 }
                 return response;
             }, ignored -> configuration(), false);
+        });
+        button("Cihazı bağla", false, () -> {
+            if (busy) { message("Önceki işlem tamamlanıyor.", false); return; }
+            pass.setText("");
+            screen("reconnect", "Cihazı bağla", () -> { if (!busy) openAdminSettings(); }, false);
+            note("Ana bilgisayarda HTA → Ayarlar → Cihaz Bağla ekranını açın. Yeni sunucunun kurulum QR kodunu okutun.");
+            scanButtons(SCAN_ENROLLMENT, true);
         });
     }
 

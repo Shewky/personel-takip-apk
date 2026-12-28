@@ -102,6 +102,13 @@ final class Enrollment {
         } finally { c.disconnect(); }
     }
 
+    boolean matchesCertificate(X509Certificate cert) {
+        if (cert == null) return false;
+        try {
+            return MessageDigest.isEqual(fingerprint, MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+        } catch (Exception ignored) { return false; }
+    }
+
     private void verify(X509Certificate cert) throws CertificateException {
         cert.checkValidity();
         try {
