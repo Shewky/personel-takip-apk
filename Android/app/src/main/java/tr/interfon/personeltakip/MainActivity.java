@@ -79,6 +79,196 @@ public final class MainActivity extends Activity {
     private LocalSettings settings;
     private ApiClient api;
     private Updates updates;
+    private Runnable previousMenu;
+    private int myEmployee;
+    private boolean mayApprove;
+    private static final int PICK_STAFF=191;
+
+    private void pickStaff(){
+        Intent open=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        try {startActivityForResult(open,PICK_STAFF);}
+        catch(Exception ex){message("Excel dosyası seçilemedi.",true);}
+    }
+    private void previewStaff(java.util.List<StaffSheet.Person> list){
+        screen("import","Oluşturulacak hesaplar",this::employees,false);
+        note("Geçici parola 0 · İlk girişte değiştirilir. Boş tarihlerde aktarım günü kullanılır.");
+        java.util.List<CheckBox> items=new java.util.ArrayList<>();
+        java.util.List<Button> dates=new java.util.ArrayList<>();
+        LocalDate[] selected=new LocalDate[list.size()];
+        Button common=makeButton("Ortak işe giriş tarihi seç",false,()->{
+            LocalDate now=LocalDate.now(TURKEY);
+            new DatePickerDialog(this,(v,y,m,d)->{
+                LocalDate value=LocalDate.of(y,m+1,d);
+                for(int i=0;i<dates.size();i++){
+                    selected[i]=value;
+                    dates.get(i).setText(DATE_LABEL.format(value));
+                }
+            },now.getYear(),now.getMonthValue()-1,now.getDayOfMonth()).show();
+        });
+        add(common,2,6);
+        CheckBox all=new CheckBox(this);all.setText("Tümünü seç · "+list.size()+" hesap");all.setChecked(true);add(all,2,4);
+        all.setOnCheckedChangeListener((v,on)->{for(CheckBox item:items)item.setChecked(on);});
+        for(int n=0;n<list.size();n++){
+            final int i=n;
+            StaffSheet.Person p=list.get(i);
+            CheckBox include=new CheckBox(this);
+            include.setText(p.name+" · "+p.duty+"\n"+p.login);
+            include.setChecked(true);
+            items.add(include);
+            Button date=makeButton("Aktarım günü",false,()->{
+                LocalDate now=selected[i]==null?LocalDate.now(TURKEY):selected[i];
+                DatePickerDialog picker=new DatePickerDialog(this,(v,y,m,d)->{
+                    selected[i]=LocalDate.of(y,m+1,d);
+                    dates.get(i).setText(DATE_LABEL.format(selected[i]));
+                },now.getYear(),now.getMonthValue()-1,now.getDayOfMonth());
+                picker.setButton(AlertDialog.BUTTON_NEUTRAL,"Aktarım günü",(v,k)->{selected[i]=null;dates.get(i).setText("Aktarım günü");});
+                picker.show();
+            });
+            dates.add(date);date.setTextSize(13);
+            LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);
+            line.addView(include,new LinearLayout.LayoutParams(0,-2,1));
+            line.addView(date,new LinearLayout.LayoutParams(dp(116),-2));
+            add(line,5,6);
+        }
+        button("İşaretli hesapları oluştur",true,()->{
+            JSONArray rows=new JSONArray();
+            try{
+                for(int i=0;i<list.size();i++)if(items.get(i).isChecked()){
+                    StaffSheet.Person p=list.get(i);
+                    rows.put(ApiClient.json("fullName",p.name,"duty",p.duty,"hireDate",selected[i]==null?JSONObject.NULL:selected[i].toString()));
+                }
+            }catch(Exception e){message(errorText(e),true);return;}
+            if(rows.length()==0){message("En az bir hesap seçin.",true);return;}
+            String bearer=token;
+            new AlertDialog.Builder(this).setTitle("Hesapları oluştur")
+                .setMessage(rows.length()+" personel hesabı oluşturulsun mu?")
+                .setNegativeButton("Vazgeç",null)
+                .setPositiveButton("Oluştur",(d,k)->task("Hesaplar oluşturuluyor…",()->
+                    api.object("POST","/v1/admin/import",ApiClient.json("rows",rows),bearer),
+                    result->{employees(); new AlertDialog.Builder(this).setMessage(result.optInt("count")+" hesap oluşturuldu.").setPositiveButton("Tamam",null).show();},true)).show();
+        });
+    }
+
+    private void hireDate(int id,JSONObject row){
+        LocalDate old=LocalDate.parse(row.optString("hireDate"));
+        new DatePickerDialog(this,(v,y,m,d)->manageEmployee(id,"hire","date",LocalDate.of(y,m+1,d).toString()),
+            old.getYear(),old.getMonthValue()-1,old.getDayOfMonth()).show();
+    }
+
+    private String timeText(long sec){
+        return String.format(java.util.Locale.ROOT,"%02d:%02d:%02d",sec/3600,(sec/60)%60,sec%60);
+    }
+    private void approveShift(JSONObject r,int index){
+        long real=elapsedSeconds(r,"startUtc","endUtc",Instant.now());
+        EditText input=new EditText(this);
+        input.setSingleLine(true);input.setText(timeText(real));
+        input.setSelectAllOnFocus(true);input.setHint("SS:DD:SN");
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(r.optString("name"))
+            .setMessage(when(r,"startUtc")+" – "+when(r,"endUtc")+"\nKayıtlı süre "+timeText(real)+"\nOnaylanacak süre (saat:dakika:saniye)")
+            .setView(input).setNegativeButton("Vazgeç",null).setPositiveButton("Onayla",null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=input.getText().toString().trim();
+            if(!value.matches("[0-9]{1,6}:[0-5][0-9](:[0-5][0-9])?")){input.setError("Örnek 08:30 veya 08:30:00");return;}
+            String[] p=value.split(":");
+            long seconds=Long.parseLong(p[0])*3600+Long.parseLong(p[1])*60+(p.length==3?Long.parseLong(p[2]):0);
+            if(seconds!=real && seconds>86400){ input.setError("Düzenlenen süre 24 saati aşamaz.");return; }
+            dialog.dismiss();
+            String bearer=token;
+            task("Mesai onaylanıyor…",()->api.object("POST","/v1/shifts/"+r.optLong("id")+"/approve",
+                ApiClient.json("seconds",seconds==real?JSONObject.NULL:seconds),bearer),done->sheet(null,null,index),true);
+        });
+    }
+
+    private void sheet(Integer emp,LocalDate day,int index){
+        boolean pending=day==null;
+        Runnable back=pending?this::home:emp==null?this::employees:()->report(admin&&emp!=myEmployee?emp:null,day);
+        screen("timesheet",pending?"Personel Mesaisi Onayla":"Günlük Mesai Cetveli",back,false);
+        if(pending)note("Çıkış yapan personelin onay bekleyen mesaileri · Süreler mola dahil");
+        else button(DATE_LABEL.format(day)+"  ·  Tarih seç",false,()->new DatePickerDialog(this,
+            (v,y,m,d)->sheet(emp,LocalDate.of(y,m+1,d),1),day.getYear(),day.getMonthValue()-1,day.getDayOfMonth()).show());
+        String path="/v1/shifts?page="+index+(pending?"":"&date="+day)+(emp==null?"":"&employeeId="+emp);
+        String bearer=token;
+        task("Mesailer yükleniyor…",()->api.object("GET",path,null,bearer),result->{
+            JSONArray rows=result.getJSONArray("rows");
+            if(rows.length()==0 && index>1){sheet(emp,day,index-1);return;}
+            if(rows.length()==0)note(pending?"Onay bekleyen mesai yok.":"Bu tarihte mesai yok.");
+            int total=result.getInt("total");
+            if(total>0)note(total+" kayıt · Sayfa "+index+" / "+((total+49)/50));
+            LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);add(panel,0,8);
+            drawShifts(panel,result,index,pending);
+            if(!pending)watchSheet(panel,path,index);
+            if(index>1)button("Önceki sayfa",false,()->sheet(emp,day,index-1));
+            if(index*50<total)button("Sonraki sayfa",false,()->sheet(emp,day,index+1));
+            button("Yenile",false,()->sheet(emp,day,index));
+        },true);
+    }
+    private void watchSheet(LinearLayout panel,String path,int index){
+        final int current=viewId;
+        String bearer=token;
+        handler.postDelayed(()->{
+            if(viewId!=current||isFinishing())return;
+            if(!visible){watchSheet(panel,path,index);return;}
+            jobs.execute(()->{
+                JSONObject result;
+                try {result=api.object("GET",path,null,bearer);}catch(Exception e){result=null;}
+                JSONObject data=result;
+                handler.post(()->{
+                    if(viewId!=current||isFinishing())return;
+                    if(data!=null){drawShifts(panel,data,index,false);message("",false);}
+                    else message("Bağlantı bekleniyor. Son alınan cetvel gösteriliyor.",true);
+                    watchSheet(panel,path,index);
+                });
+            });
+        },8000);
+    }
+    private void drawShifts(LinearLayout panel,JSONObject data,int index,boolean pending){
+        panel.removeAllViews();
+        JSONArray rows=data.optJSONArray("rows");
+        Instant now=Instant.parse(data.optString("now"));
+        for(int i=0;i<rows.length();i++){
+            JSONObject r=rows.optJSONObject(i);
+            LinearLayout box=new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);box.setBackground(rounded(Color.WHITE,12));box.setPadding(dp(14),dp(14),dp(14),dp(14));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(12);panel.addView(box,lp);
+            box.addView(text(r.optString("name"),17,INK,true));
+            String duty=r.optString("duty");
+            if(!duty.isEmpty())box.addView(text(duty,14,MUTED,false));
+            boolean open=r.isNull("endUtc"),approved=!r.isNull("approved");
+            int target=r.optInt("target",-1);
+            long seconds=elapsedSeconds(r,"startUtc","endUtc",now);
+            box.addView(text(when(r,"startUtc")+" – "+(open?"Devam ediyor":when(r,"endUtc"))+(r.optBoolean("auto")?" · Otomatik çıkış":""),14,MUTED,false));
+            box.addView(text(timeText(seconds)+(target>0?" / "+timeText(target):target==0?" · Ek mesai":" · Hedef yok"),18,INK,true));
+            android.widget.ProgressBar bar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(1000);
+            if(open&&target<=0)bar.setIndeterminate(true);
+            else bar.setProgress(target<=0?1000:(int)Math.min(1000,1000L*seconds/target),true);
+            bar.setProgressTintList(android.content.res.ColorStateList.valueOf(approved?GREEN:open?0xff357cc0:0xffcc8317));
+            box.addView(bar,new LinearLayout.LayoutParams(-1,dp(22)));
+            TextView label=text("",15,approved?GREEN:open?INK:0xff865107,true);
+            box.addView(label);
+            if(open){
+                long base=SystemClock.elapsedRealtime();
+                int current=viewId;
+                TextView duration=(TextView)box.getChildAt(box.getChildCount()-3);
+                new Runnable(){public void run(){
+                    if(current!=viewId||box.getParent()!=panel)return;
+                    long elapsed=seconds+(SystemClock.elapsedRealtime()-base)/1000;
+                    duration.setText(timeText(elapsed)+(target>0?" / "+timeText(target):target==0?" · Ek mesai":" · Hedef yok"));
+                    if(target>0)bar.setProgress((int)Math.min(1000,elapsed*1000L/target),true);
+                    label.setText(target>0&&elapsed>=target?"Normal süre tamamlandı, çıkış bekleniyor":"Devam eden mesai");
+                    handler.postDelayed(this,1000);
+                }}.run();
+            }else if(approved)label.setText("Onaylandı · "+timeText(r.optLong("approved"))+" · "+r.optString("by"));
+            else {
+                label.setText("Tamamlanan mesai · Mesai süre onayı bekleniyor");
+                if(mayApprove && (admin||r.optInt("employeeId")!=myEmployee) && pending)
+                    box.addView(makeButton("Süre düzenle ve onayla",true,()->approveShift(r,index)));
+            }
+        }
+    }
+
+
     private int viewId;
     private String screen = "";
     private boolean busy;
@@ -134,7 +324,10 @@ public final class MainActivity extends Activity {
         api = new ApiClient(settings);
         updates = new Updates(this);
         requiredUpdate = settings.requiredUpdate();
-        try { offline = settings.offlineRecords(); } catch (Exception ignored) {}
+        try {
+            offline=settings.offlineRecords();
+            if(!offline.optBoolean("approvalVersion")){offline.remove("report");offline.remove("reportDate");offline.remove("reportAt");}
+        }catch(Exception ignored){}
         startScreen();
         applyTabletPolicy();
     }
@@ -184,11 +377,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (settings.tabletMode()) {
-            if (!screen.equals("tablet") && requiredUpdate == null) tablet();
-            return;
-        }
-        moveTaskToBack(true);
+        if(requiredUpdate!=null){showRequiredUpdate();return;}
+        if(previousMenu!=null)previousMenu.run();
     }
 
     private boolean applyTabletPolicy() {
@@ -260,6 +450,7 @@ public final class MainActivity extends Activity {
         else home();
     }
     private void screen(String key, String title, Runnable back, boolean showSettings) {
+        previousMenu=back;
         handler.removeCallbacks(workRefresh);
         handler.removeCallbacks(employeeRefresh);
         screen = key;
@@ -576,6 +767,8 @@ public final class MainActivity extends Activity {
                 ApiClient.json("username", username, "password", password), ""), response -> {
                 token = response.getString("token");
                 admin = response.getString("role").equals("ADMIN");
+                mayApprove=response.optBoolean("mayApprove",admin);
+                myEmployee=response.optInt("employeeId",0);
                 canManageAdmins = admin && response.optBoolean("canManageAdmins");
                 canCreateAdmins = admin && response.optBoolean("canCreateAdmins", canManageAdmins);
                 unreadMessages = 0;
@@ -602,6 +795,7 @@ public final class MainActivity extends Activity {
     }
 
     private void logout() {
+        ShiftAlerts.stop(this);
         clearOffline();
         offlineReadOnly = false;
         if (!token.isEmpty()) {
@@ -630,10 +824,12 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void startAfterPasswordBack() { if (mustChange) moveTaskToBack(true); else home(); }
+    private void startAfterPasswordBack() { if (mustChange) logout(); else home(); }
 
     private void home() {
         screen("home", admin ? "Yönetim" : "Personel Takip", null, true);
+        if(canWork) ShiftAlerts.start(this,myEmployee);
+        if(mayApprove)button("Personel Mesaisi Onayla",true,()->sheet(null,null,1));
         if (admin) {
             button("Kullanıcı Listesi ve Raporlar", true, this::employees);
             button("Performans Raporları", false, () -> performance(LocalDate.now(TURKEY)));
@@ -687,6 +883,13 @@ public final class MainActivity extends Activity {
         jobs.execute(() -> {
             try {
                 JSONObject work = api.object("GET", "/v1/work-status", null, bearer);
+                try {
+                    JSONObject alert=ShiftAlerts.check(this);
+                    handler.post(()->{
+                        if(!isFinishing() && !isDestroyed() && bearer.equals(token))
+                            ShiftAlerts.deliver(this,alert,visible&&"home".equals(screen)&&requiredUpdate==null);
+                    });
+                }catch(Exception ignored){}
                 handler.post(() -> {
                     if (workRequestPage == page) workRequestPage = -1;
                     if (!visible || page != viewId || isFinishing()) return;
@@ -794,6 +997,7 @@ public final class MainActivity extends Activity {
     }
 
     private void rememberReport(JSONObject report, LocalDate date) {
+        try{offline.put("approvalVersion",true);}catch(Exception ignored){}
         if (!offline.has("account") || report.toString().length() > 2 * 1024 * 1024) return;
         try {
             offline.put("report", report).put("reportDate", date.toString()).put("reportAt", Instant.now().toString());
@@ -902,6 +1106,7 @@ public final class MainActivity extends Activity {
 
     private void tablet() {
         screen("tablet", "Tablet Okutucu", settings.tabletMode() ? null : this::startScreen, true);
+        if (settings.tabletMode()) ShiftAlerts.stop(this);
         if (settings.tabletMode()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         heading("Personel QR kodu");
         if (!settings.hasLinkedDevice()) scanButtons(SCAN_ENROLLMENT, false);
@@ -1072,6 +1277,13 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==PICK_STAFF){
+            if(canManageAdmins && "employees".equals(screen) && result==RESULT_OK && data!=null && data.getData()!=null){
+                android.net.Uri uri=data.getData();
+                task("Excel okunuyor…",()->StaffSheet.parse(getContentResolver().openInputStream(uri)),this::previewStaff,true);
+            }
+            return;
+        }
         if (request == SAVE_EXCEL) {
             byte[] file = pendingExcel;
             pendingExcel = null;
@@ -1338,7 +1550,7 @@ public final class MainActivity extends Activity {
         updatePrompt.setCanceledOnTouchOutside(false);
         updatePrompt.setOnKeyListener((dialog, key, event) -> {
             if (key != android.view.KeyEvent.KEYCODE_BACK) return false;
-            if (!settings.tabletMode() && event.getAction() == android.view.KeyEvent.ACTION_UP) moveTaskToBack(true);
+            // Stay on the required update dialog.
             return true;
         });
         updatePrompt.show();
@@ -1379,6 +1591,9 @@ public final class MainActivity extends Activity {
     }
     private void employees() {
         screen("employees", "Personel Listesi", this::home, false);
+        if(canManageAdmins)screenHeader.addView(small("⇧","Excel’den personel yükle",this::pickStaff),
+            new LinearLayout.LayoutParams(dp(50),dp(46)));
+        button("Günlük Mesai Cetveli",false,()->sheet(null,LocalDate.now(TURKEY),1));
         CheckBox filter = new CheckBox(this);
         filter.setText("Pasif kullanıcıları gör");
         filter.setChecked(includeInactive);
@@ -1461,6 +1676,10 @@ public final class MainActivity extends Activity {
             String pending = row.optString("firstPendingLeaveDate", "");
             report(id, row.isNull("firstPendingLeaveDate") || pending.isEmpty() ? LocalDate.now(TURKEY) : LocalDate.parse(pending));
         });
+        if(canManageAdmins){
+            labels.add("İşe giriş tarihini düzenle · "+DATE_LABEL.format(LocalDate.parse(row.optString("hireDate"))));
+            actions.add(()->hireDate(id,row));
+        }
         labels.add("Görevi Düzenle");
         actions.add(() -> {
             EditText input = new EditText(this);
@@ -1472,6 +1691,13 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Vazgeç", null)
                 .setPositiveButton("Kaydet", (dialog, which) -> manageEmployee(id, "duty", "duty", value(input).trim())).show();
         });
+        if("PERSONEL".equals(role)){
+            boolean grant=!row.optBoolean("approvalRight");
+            labels.add(grant?"Mesai onaylama yetkisi ver":"Mesai onaylama yetkisini kaldır");
+            actions.add(()->new AlertDialog.Builder(this).setTitle(name)
+                .setMessage(grant?"Personel mesailerini düzenleyip onaylayabilsin mi?":"Mesai onay yetkisi kaldırılsın mı?")
+                .setNegativeButton("Vazgeç",null).setPositiveButton("Kaydet",(d,k)->manageEmployee(id,"permit","enabled",grant)).show());
+        }
         if ((!"ADMIN".equals(role) || canManageAdmins) && !username.equals("admin")) {
             if (!username.isEmpty()) {
                 labels.add("Yeni Parola Belirle");
@@ -1535,6 +1761,8 @@ public final class MainActivity extends Activity {
         EditText number = field("Personel numarası", "", TEXT);
         EditText name = field("Ad soyad", "", TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         EditText duty = field("Görev", "", TEXT);
+        CheckBox permit=new CheckBox(this);
+        permit.setText("Mesai onaylama yetkisi ver");add(permit,2,6);
         duty.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
         EditText date = field("İşe giriş tarihi (YYYY-MM-DD)", LocalDate.now(TURKEY).toString(), TEXT);
         EditText username = field("Kullanıcı adı", "", TEXT);
@@ -1557,7 +1785,7 @@ public final class MainActivity extends Activity {
                 JSONObject body = ApiClient.json("employeeNumber", value(number).trim(), "fullName", value(name).trim(),
                     "hireDate", LocalDate.parse(value(date).trim()).toString(), "username", value(username).trim(),
                     "temporaryPassword", value(temporary), "role", adminRole.isChecked() ? "ADMIN" : "PERSONEL",
-                    "canWork", adminRole.isChecked() && personalAttendance.isChecked(), "duty", value(duty).trim());
+                    "canWork", adminRole.isChecked() && personalAttendance.isChecked(), "duty", value(duty).trim(),"approvalRight",permit.isChecked());
                 String bearer = token;
                 task("Personel kaydediliyor…", () -> api.object("POST", "/v1/admin/employees", body, bearer), response -> {
                     employees();
@@ -1754,6 +1982,7 @@ public final class MainActivity extends Activity {
     private void report(Integer employee, LocalDate date) {
         Runnable back = employee == null ? (offlineReadOnly ? this::offlineHome : this::home) : this::employees;
         screen("report", "Çalışma ve İzin", back, false);
+        if(!offlineReadOnly)button("Günlük Mesai Cetveli",true,()->sheet(employee==null?Integer.valueOf(myEmployee):employee,date,1));
         LinearLayout calendar = new LinearLayout(this);
         {
             calendar.setOrientation(LinearLayout.VERTICAL);
@@ -1858,7 +2087,7 @@ public final class MainActivity extends Activity {
     private void renderReport(Integer employee, LocalDate date, JSONObject report, Instant asOf, boolean online, boolean showSummaries) throws Exception {
         heading(report.optString("fullName"));
         if (employee != null && showSummaries) renderPeriods(report);
-        heading(DATE_LABEL.format(date) + " · Mesai Detayı");
+        heading(DATE_LABEL.format(date) + " · Onaylı Mesailer");
         JSONArray shifts = report.getJSONArray("shifts");
         boolean hasShift = false;
         for (int i = 0; i < shifts.length(); i++) {
@@ -1877,16 +2106,16 @@ public final class MainActivity extends Activity {
                     .append("\nBaşlangıç: ").append(when(b, "startUtc"))
                     .append("\nBitiş: ").append(b.isNull("endUtc") ? "Devam ediyor" : when(b, "endUtc"));
             }
-            long gross = elapsedSeconds(shift, "startUtc", "endUtc", asOf);
+            long gross = shift.optLong("approvedSeconds",elapsedSeconds(shift, "startUtc", "endUtc", asOf));
             if (breaks.length() == 0) detail.append("\nMola kaydı yok");
             detail.append("\n\nToplam mola: ").append(hours(pauses))
-                .append("\nToplam mesai (mola dahil): ").append(hours(gross));
+                .append("\nOnaylı mesai (mola dahil): ").append(hours(gross));
             String shiftState = shift.isNull("endUtc") ? "Devam eden mesai" : "Tamamlanan mesai";
             int sequence = shift.optInt("shiftNumber");
             card(sequence > 0 ? sequence + ". mesai · " + shiftState : shiftState, detail.toString());
         }
 
-        if (!hasShift) note("Seçilen günde mesai kaydı yok.");
+        if (!hasShift) note("Seçilen günde onaylı mesai yok.");
         if (employee == null && showSummaries) renderPeriods(report);
         heading("İzinler");
         note("Yıllık izin bakiyesi " + report.optString("annualLeaveBalance", "0") + " gün");

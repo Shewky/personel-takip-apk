@@ -30,7 +30,7 @@ final class ApiClient {
         HttpsURLConnection c = (HttpsURLConnection) new URL(settings.endpoint() + path).openConnection();
         try {
             c.setConnectTimeout(8000);
-            c.setReadTimeout(12000);
+            c.setReadTimeout(path.equals("/v1/admin/import")?180000:12000);
             c.setInstanceFollowRedirects(false);
             c.setRequestMethod(method);
             c.setRequestProperty("Accept", "application/json");
