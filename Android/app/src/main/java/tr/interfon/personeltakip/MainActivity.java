@@ -793,11 +793,6 @@ public final class MainActivity extends Activity {
                 if (mustChange) password(); else home();
             }, false);
         });
-        if (settings.hasLinkedDevice()) button("Cihazı yeniden bağla", false, () -> {
-            if (busy) return;
-            pass.setText("");
-            reconnect(this::login);
-        });
         if (offline.has("work") || offline.has("report"))
             button("Son Kayıtlarımı Çevrimdışı Aç", false, this::unlockOffline);
     }
