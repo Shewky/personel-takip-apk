@@ -1593,7 +1593,7 @@ public final class MainActivity extends Activity {
         screen("employees", "Personel Listesi", this::home, false);
         if(canManageAdmins)screenHeader.addView(small("⇧","Excel’den personel yükle",this::pickStaff),
             new LinearLayout.LayoutParams(dp(50),dp(46)));
-        button("Günlük Mesai Cetveli",false,()->sheet(null,LocalDate.now(TURKEY),1));
+
         CheckBox filter = new CheckBox(this);
         filter.setText("Pasif kullanıcıları gör");
         filter.setChecked(includeInactive);

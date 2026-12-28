@@ -14,8 +14,8 @@ android {
         applicationId 'tr.interfon.personeltakip'
         minSdk 26
         targetSdk 35
-        versionCode providers.gradleProperty('appCode').orElse('1020').get().toInteger()
-        versionName providers.gradleProperty('appVersion').orElse('0.1.19').get()
+        versionCode providers.gradleProperty('appCode').orElse('1021').get().toInteger()
+        versionName providers.gradleProperty('appVersion').orElse('0.1.20').get()
         buildConfigField 'String', 'UPDATE_REPOSITORY', '"' + repository + '"'
     }
 
