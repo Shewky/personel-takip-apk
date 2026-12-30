@@ -7,7 +7,7 @@ import java.time.Instant;
 import org.json.JSONObject;
 
 public final class ShiftAlerts extends JobService {
-    static final String TEXT="Normal mesai saatini aştınız, çalışmaya devam ediyorsanız, ek mesai için yeniden giriş yapınız";
+    static final String TEXT="Normal çalışma saatiniz doldu. Kaydınız açık. Çalışmayı bitirdiğinizde çıkış okutun.";
     private static final int POLL=1911, DUE=1912;
     private static SharedPreferences prefs(Context c){return c.getSharedPreferences("hours-alert",MODE_PRIVATE);}
     static void start(Activity a,int id){
@@ -61,13 +61,13 @@ public final class ShiftAlerts extends JobService {
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             if(nm.areNotificationsEnabled()){
                 nm.notify(POLL,new Notification.Builder(c,"hours").setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle("Normal mesai tamamlandı").setContentText(TEXT)
+                    .setContentTitle("Normal çalışma saati doldu").setContentText(TEXT)
                     .setStyle(new Notification.BigTextStyle().bigText(TEXT)).setContentIntent(open).setAutoCancel(true).build());
                 p.edit().putString("sent",key).apply();
             }
         }
         if(home&&!key.equals(p.getString("popup",""))){
-            new AlertDialog.Builder(c).setTitle("Otomatik çıkış yapıldı").setMessage(TEXT).setPositiveButton("Tamam",null).show();
+            new AlertDialog.Builder(c).setTitle("Çıkış bekleniyor").setMessage(TEXT).setPositiveButton("Tamam",null).show();
             p.edit().putString("popup",key).apply();
         }
     }

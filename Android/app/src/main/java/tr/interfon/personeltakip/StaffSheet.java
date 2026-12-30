@@ -10,7 +10,7 @@ import org.xml.sax.helpers.DefaultHandler;
 
 final class StaffSheet {
     static final class Person {
-        final String name, duty, login, tc, phone;
+        String site=""; final String name, duty, login, tc, phone;
         Person(String name,String duty,String tc,String phone) {
             this.phone=phone.replaceFirst("[.]0+$","");
             this.tc=tc.replaceFirst("[.]0+$","");
@@ -69,7 +69,7 @@ final class StaffSheet {
         final List<String> pool=new ArrayList<>();
         final List<Person> people=new ArrayList<>();
         final Map<String,String> data=new HashMap<>();
-        String name,duty,tc,phone,col,type;
+        String site,name,duty,tc,phone,col,type;
         boolean capture;
         final StringBuilder b=new StringBuilder();
         public InputSource resolveEntity(String a,String b)throws SAXException{throw new SAXException("Dış kaynak desteklenmiyor.");}
@@ -96,7 +96,7 @@ final class StaffSheet {
                 String x=null,y=null,z=null;
                 for(String key:data.keySet()){
                     String v=normalize(data.get(key));
-                    if(v.equals("personeladi")) x=key;
+                    if(v.equals("calismayeri"))site=key;if(v.equals("personeladi")) x=key;
                     if(v.equals("telefon")||v.equals("telefonno")||v.equals("telefonnumarasi"))phone=key;
                     if(v.equals("tcno")||v.equals("tckimlikno")) z=key;
                     if(v.equals("gorevi")) y=key;
@@ -107,7 +107,7 @@ final class StaffSheet {
             String text=data.getOrDefault(name,"").trim();
             if(text.isEmpty()||normalize(text).equals("personeladi"))return;
             Person item=new Person(text,data.getOrDefault(duty,"").trim(),data.getOrDefault(tc,"").trim(),phone==null?"":data.getOrDefault(phone,"").trim());
-            if(item.login.isEmpty()||item.login.length()>80||text.length()>150||item.duty.length()>120)
+            if(site!=null)item.site=data.getOrDefault(site,"").trim();if(item.login.isEmpty()||item.login.length()>80||text.length()>150||item.duty.length()>120)
                 throw new SAXException("Geçersiz personel satırı: "+text);
             if(people.size()>=250)throw new SAXException("Bir dosyada en fazla 250 personel seçin.");
             people.add(item);
